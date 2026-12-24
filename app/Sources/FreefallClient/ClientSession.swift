@@ -307,8 +307,8 @@ public final class ClientSession {
                 DispatchQueue.main.async { self?.escapePressed() }
             }
             if !t.start() {
-                if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
+                if let refusal = Self.tapRefusal(mode: config.mode) {
+                    events.disconnected(refusal)
                     return
                 }
                 events.log("input tap unavailable; user takeover detection is off")
@@ -636,6 +636,18 @@ public final class ClientSession {
         if let check = targetFrontmostCheck { return check() }
         guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
         return Apps.frontmost?.processIdentifier == pid
+    }
+
+    /// Acting modes refuse to run without the input tap (audit F-41): Esc
+    /// twice is the stop Settings promises is "always on", and a failed tap
+    /// leaves it dead while the mode goes on acting. Guide never acts and
+    /// Dry-run posts nothing, so they keep the log line. Nil = run anyway.
+    static func tapRefusal(mode: InputMode) -> String? {
+        switch mode {
+        case .drive: return "Drive requires Input Monitoring"
+        case .background: return "Background mode requires Input Monitoring, so Esc twice can stop it"
+        case .dryRun, .guide: return nil
+        }
     }
 
     /// Private mode: Insert types only into the shared app. Background mode

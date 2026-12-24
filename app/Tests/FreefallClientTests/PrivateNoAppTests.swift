@@ -51,3 +51,17 @@ import Testing
         #expect(session.connection.sentEvents == 0)
     }
 }
+
+/// Audit F-41: a failed input tap used to be only logged outside Drive, so
+/// Background mode acted while Esc twice — the stop Settings calls "always
+/// on" — did nothing.
+@Suite struct InputTapRefusalTests {
+    @Test func actingModesRefuseWithoutTheTap() {
+        #expect(ClientSession.tapRefusal(mode: .drive) == "Drive requires Input Monitoring")
+        #expect(ClientSession.tapRefusal(mode: .background)
+            == "Background mode requires Input Monitoring, so Esc twice can stop it")
+        // Guide never acts and Dry-run posts nothing: the log line is enough.
+        #expect(ClientSession.tapRefusal(mode: .guide) == nil)
+        #expect(ClientSession.tapRefusal(mode: .dryRun) == nil)
+    }
+}
