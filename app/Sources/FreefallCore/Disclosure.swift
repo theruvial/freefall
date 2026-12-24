@@ -83,6 +83,7 @@ public enum Disclosure {
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+        if vendor == "ollama", ollamaCloud(rest) { return ollamaCloudName(baseURL: baseURL(vendor)) }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
@@ -112,7 +113,7 @@ public enum Disclosure {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(ollamaRecipient(model: model, baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -194,6 +195,31 @@ public enum Disclosure {
         remoteServer(baseURL: baseURL, label: "Ollama")
     }
 
+    /// An Ollama model tagged "cloud" or "...-cloud" runs on Ollama's
+    /// servers: the local server forwards the screen there (audit F-11;
+    /// `_ollama_cloud` in the brain, `ollama_cloud` in the Rust client).
+    static func ollamaCloud(_ model: String) -> Bool {
+        let m = model.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let colon = m.lastIndex(of: ":") else { return false }
+        let tag = m[m.index(after: colon)...]
+        return !tag.contains("/") && (tag == "cloud" || tag.hasSuffix("-cloud"))
+    }
+
+    /// An Ollama cloud model, named with the server it is reached through
+    /// when that server is not on this Mac.
+    static func ollamaCloudName(baseURL: String?) -> String {
+        guard let server = remoteServer(baseURL: baseURL, label: "Ollama") else { return "Ollama cloud" }
+        return "Ollama cloud through \(server)"
+    }
+
+    /// The Local (Ollama) model's recipient: a cloud model runs on Ollama's
+    /// servers (audit F-11); any other model only on its server, named when
+    /// that server is not on this Mac.
+    static func ollamaRecipient(model: String?, baseURL: String?) -> String? {
+        if let model, ollamaCloud(model) { return ollamaCloudName(baseURL: baseURL) }
+        return localServer(baseURL: baseURL)
+    }
+
     /// The Ollama base URL the brain the app starts will use: the
     /// FREEFALL_OLLAMA_BASE_URL variable, else `ollama` under
     /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
@@ -245,7 +271,7 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if BrainLaunch.provider(named: provider).vendor == "ollama" { return ollamaRecipient(model: model, baseURL: localBaseURL) }
         return plannerName(provider: provider, model: model)
     }
 

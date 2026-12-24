@@ -347,4 +347,27 @@ import Testing
         #expect(Disclosure.baseURL(vendor: "ollama", env: [:], configText: "base_urls.ollama = \"http://a/v1\"\n")
             == "http://a/v1")
     }
+
+    /// Audit F-11: an Ollama model tagged cloud runs on Ollama's servers
+    /// even though the Ollama server itself is on this Mac, so it is named,
+    /// not local. The same cases as the brain's and the Rust client's tests.
+    @Test func ollamaCloudModelsAreNamedNotLocal() {
+        for spec in ["ollama:gpt-oss:120b-cloud", "ollama:glm-4.6:cloud", "structured:ollama:Qwen3:235B-Cloud"] {
+            #expect(Disclosure.recipient(spec: spec) == "Ollama cloud")
+            #expect(Disclosure.recipient(spec: spec, baseURL: { _ in "http://127.0.0.1:11434/v1" }) == "Ollama cloud")
+            #expect(Disclosure.recipient(spec: spec, baseURL: { _ in "http://gpu.example:11434/v1" })
+                == "Ollama cloud through the Ollama server at gpu.example")
+        }
+        for spec in ["ollama", "ollama:llama3:8b", "ollama:cloud", "ollama:my-cloud", "vllm:x:cloud"] {
+            #expect(Disclosure.recipient(spec: spec, baseURL: { _ in "http://127.0.0.1:11434/v1" }) == nil)
+        }
+        // The picked Local model and per-app notes name it too.
+        #expect(Disclosure.recipients(provider: "Local", model: "gpt-oss:120b-cloud", liveProvider: nil, openAIKey: false)
+            == ["Ollama cloud"])
+        #expect(Disclosure.recipients(provider: "Local", model: "gpt-oss:120b-cloud", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "http://gpu.example:11434/v1")
+            == ["Ollama cloud through the Ollama server at gpu.example"])
+        #expect(Disclosure.notesRecipient(provider: "Local", model: "glm-4.6:cloud", localBaseURL: nil) == "Ollama cloud")
+        #expect(Disclosure.notesRecipient(provider: "Local", model: "qwen2.5vl:7b", localBaseURL: nil) == nil)
+    }
 }
