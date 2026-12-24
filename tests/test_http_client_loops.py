@@ -10,6 +10,9 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
+import pytest
+
 from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
 
 
@@ -129,3 +132,39 @@ def test_loopback_forms_that_skip_the_proxy():
             await aclose_all()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("base", "trusted"), [("http://127.0.0.1:8000/v1", False), ("http://localhost:8000/v1", False),
+                          ("https://api.example.com/v1", True)]
+)
+@pytest.mark.parametrize("adapter", ["openai-responses", "jev"])
+def test_adapters_with_their_own_client_skip_the_system_proxy_on_loopback(monkeypatch, adapter, base, trusted):
+    """The key and the screenshots must not go through a proxy to reach a
+    server on this computer (audit F-12)."""
+    from freefall.decide import Question
+    from freefall.decide.jev import JevDecider
+    from freefall.providers.base import Message
+    from freefall.providers.openai_responses import OpenAIResponses
+
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("trust_env", True))
+        raise Stop
+
+    monkeypatch.setattr(httpx, "AsyncClient", spy)
+
+    async def call():
+        if adapter == "jev":
+            await JevDecider(api_key="test", base_url=base).decide([Question("done", "predicate", "?")], text="x")
+        else:
+            async for _ in OpenAIResponses(api_key="test", base_url=base).stream([Message("user", "x")]):
+                pass
+
+    with pytest.raises(Stop):
+        asyncio.run(call())
+    assert seen == [trusted]

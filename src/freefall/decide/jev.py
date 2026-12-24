@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..config import _is_loopback
 from .structured import answers, levels, validate
 
 
@@ -89,7 +90,9 @@ class JevDecider:
         headers = {"Authorization": f"Bearer {key}"}
         if images and not self.openrouter:
             headers["TypeSafe-Danger-Zone-Images"] = "true"
-        async with httpx.AsyncClient(timeout=30) as client:
+        # No system proxy for a server on this computer (providers/_http.py).
+        local = _is_loopback(httpx.URL(self.base_url).host)
+        async with httpx.AsyncClient(timeout=30, trust_env=not local) as client:
             response = await client.post(
                 f"{self.base_url}/{path}",
                 json=body,
