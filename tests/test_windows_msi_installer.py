@@ -3,8 +3,8 @@
 The v0.2.0 MSI had no setup screens and no Start menu entry: it copied files
 to Program Files and added bin\\ to PATH, so to a new user it looked like
 nothing happened. The installer now shows the license, its progress and a
-last page that names the install folder; a Start menu entry starts the brain
-and asks for tasks through a cmd launcher (no new program); and Apps and
+last page that names the install folder; a Start menu entry asks for tasks
+through a cmd launcher (no new program; the client starts the brain); and Apps and
 features lists Freefall. The CI and release msi jobs install the built MSI,
 check all of that and remove it (check-msi.ps1). These tests read the files;
 the MSI is built and installed on Windows in CI.
@@ -198,28 +198,35 @@ def test_freefall_brain_cmd_works_by_name_from_path():
         assert needle in CHECK, needle
 
 
-def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
+def test_the_launcher_lets_the_client_start_the_brain_and_runs_tasks_in_dry_run():
     assert START.isascii()
     lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
     body = "\n".join(lines)
-    # Start the brain only when no brain answers the connection check. The
-    # check runs on fake backends: no input hooks, no screen frame, and no
-    # sharing notice the user would never see (output goes to nul). Only exit
-    # 0 is ready and only 1 starts a brain; any other code, negative ones
+    # One probe only (F-37/F-38): the client starts the bundled brain
+    # itself when a task runs, with its own fresh owner token and
+    # --only-named-hosted, on the next free port when another program
+    # holds 8765 , so the script never starts a brain, makes no token and
+    # never waits on probes. The probe runs on fake backends: no input
+    # hooks, no screen frame, and no sharing notice the user would never
+    # see (output goes to nul). Only exit 0 is ready at once and only 1
+    # goes on to check the brain's files; any other code, negative ones
     # included, stops (see the cmd.exe run below).
     assert '"%CLIENT%" --fake >nul 2>&1\nset "CODE=%errorlevel%"\nif "%CODE%"=="0" goto ready' in body
     assert 'if not "%CODE%"=="1" goto client_failed' in body
     assert "if not errorlevel 1 goto ready" not in body, "a negative code is not ready"
-    assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
     probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
-    assert len(probes) == 2 and all("--fake" in p for p in probes), probes
+    assert len(probes) == 1 and "--fake" in probes[0], probes
+    assert 'start "Freefall brain"' not in body, "the client starts the brain, not the script"
+    assert "token_hex" not in body, "the script makes no owner token; the client does"
+    # A token left in the environment is still cleared: it would make the
+    # client refuse every brain.
+    assert 'set "FREEFALL_OWNER_TOKEN="' in body and 'set "FREEFALL_OWNER_BRAIN="' in body
     # Says plainly, before anything, that the Windows preview does not act yet.
     notice = START.index("It does not click or type yet.")
     assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
-    assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted' in body
     # A typed task stays text: delayed expansion, quotes dropped, one argument.
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
+    assert '"!CLIENT!" --text "!TASK!" --seconds 600' in body
     assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
 
 
@@ -239,20 +246,17 @@ exit /b %c%
 @pytest.mark.skipif(sys.platform != "win32", reason="runs the launcher in cmd.exe")
 def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path):
     """A missing client, exit 2 or a negative code (Windows could not load or
-    stopped it) used to start the brain and print ready, or wait out every
-    probe; a missing brain file did too. The launcher runs in cmd.exe from a
-    folder with spaces, parentheses and &, with a .cmd stand-in for the client
-    (called with call) that exits with the codes given, and the brain start
-    and task prompt replaced, so nothing waits, opens or listens."""
+    stopped it) must stop and say so, never print ready; a missing brain file
+    must too, because the client starts the bundled brain itself and needs
+    its files. The launcher runs in cmd.exe from a folder with spaces,
+    parentheses and &, with a .cmd stand-in for the client (called with call)
+    that exits with the codes given, a brain stand-in that records being
+    invoked (the script must never invoke it), and the task prompt replaced,
+    so nothing waits, opens or listens."""
     script = START.replace(r"bin\freefall-windows.exe", r"bin\freefall-windows.cmd")
     script = script.replace('"%CLIENT%" --fake', 'call "%CLIENT%" --fake')
-    script = script.replace('start "Freefall brain" /min "%HERE%', 'call "%HERE%')
     script = script.replace('set /p "TASK=What should Freefall do? "', "echo TASK-PROMPT& exit /b 0")
-    # The owner token comes from the bundled Python; the stand-in prints a fixed one.
-    token_call = 'call "%MISSING%" -I -B -c "import secrets; print(secrets.token_hex(32))"'
-    assert token_call in script
-    script = script.replace(token_call, "echo 0000000000000000000000000000000000000000000000000000000000000000")
-    assert script.count('call "%CLIENT%" --fake') == 2 and "TASK-PROMPT" in script and 'start "' not in script
+    assert script.count('call "%CLIENT%" --fake') == 1 and "TASK-PROMPT" in script and 'start "' not in script
 
     def run(codes, default=0, *, client=True, brain=True, python=True, env=None):
         here = tmp_path / f"case {len(list(tmp_path.iterdir()))}" / "Free fall (x86) & co"
@@ -264,13 +268,13 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
             (here / f"bin/code{i}.txt").write_text(f"{code}\n", encoding="ascii")
         (here / "bin/default.txt").write_text(f"{default}\n", encoding="ascii")
         if brain:
-            # The brain records the owner token it was started with.
-            brain_cmd = '@echo off\n>"%~dp0started.txt" echo %FREEFALL_OWNER_TOKEN% %FREEFALL_OWNER_BRAIN%\n'
+            # The brain records being started; the script must never start it.
+            brain_cmd = '@echo off\n>"%~dp0started.txt" echo started\n'
             (here / "freefall-brain.cmd").write_text(brain_cmd, encoding="ascii")
         if python:
             (here / "brain/python").mkdir(parents=True)
             (here / "brain/python/python.exe").write_bytes(b"MZ")
-        # stdin from nul: timeout and pause return at once.
+        # stdin from nul: pause returns at once.
         done = subprocess.run(
             ["cmd.exe", "/d", "/c", "call", str(here / "freefall.cmd")],
             stdin=subprocess.DEVNULL,
@@ -281,10 +285,8 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
         )
         count = here / "bin/count.txt"
         probes = int(count.read_text().strip()) if count.exists() else 0
-        started = here / "started.txt"
-        if started.exists():
-            assert started.read_text().split() == ["0" * 64, "ws://127.0.0.1:8765/v1/session"]
-        return done.returncode, done.stdout, probes, started.exists()
+        started = (here / "started.txt").exists()
+        return done.returncode, done.stdout, probes, started
 
     def stopped(result, *named):
         code, out, _, started = result
@@ -292,28 +294,31 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
         for text in named:
             assert text in out, (text, out)
 
+    def ready(result):
+        code, out, probes, started = result
+        assert code == 0 and "Freefall is ready" in out and "TASK-PROMPT" in out and not started, out
+        assert probes == 1, "one probe, no waiting loop"
+
     client = "Free fall (x86) & co\\bin\\freefall-windows.cmd"
     stopped(run([], client=False), "client is missing", client)
     stopped(run([2]), "code 2:", client)
     stopped(run([-1073741515]), "code -1073741515:", client)
     # Another Freefall's brain answers and serves only its own Freefall (exit 3):
-    # say so at once instead of starting a brain that cannot get the port.
+    # say so at once; the client could not start its own brain either.
     stopped(run([3]), "Freefall is already running", '"Freefall brain" window')
     # An ERRORLEVEL variable in the environment must not stand in for the code.
     stopped(run([2], env={"ERRORLEVEL": "0"}), "code 2:", client)
-    # A token left in the environment is cleared: only the fresh one reaches the brain.
-    code, _, _, started = run([1, 0], env={"FREEFALL_OWNER_TOKEN": "stale" * 8})
-    assert code == 0 and started
+    # A token left in the environment is cleared before the probe, and the
+    # run is ready: the client makes its own when it starts a brain.
+    ready(run([1], env={"FREEFALL_OWNER_TOKEN": "stale" * 8}))
     stopped(run([1], brain=False), "Free fall (x86) & co\\freefall-brain.cmd")
     stopped(run([1], python=False), "Free fall (x86) & co\\brain\\python\\python.exe")
-    # Unchanged: a brain that answers is reused without its files; one that
-    # starts is waited for, through a crash on a retry; 61 probes then stop.
-    code, out, probes, started = run([0], brain=False, python=False)
-    assert code == 0 and "Freefall is ready" in out and "TASK-PROMPT" in out and probes == 1 and not started
-    code, out, probes, started = run([1, -1073741819])
-    assert code == 0 and "Freefall is ready" in out and probes == 3 and started
-    code, out, probes, started = run([], default=1)
-    assert code == 1 and "within a minute" in out and "Freefall is ready" not in out and probes == 61 and started
+    # A brain that answers is reused without its files; no brain at all is
+    # ready too, with the brain's files present: the first task's client
+    # starts one, on a free port if another program holds 8765.
+    ready(run([0], brain=False, python=False))
+    ready(run([1]))
+    ready(run([], default=1))
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():
@@ -365,6 +370,8 @@ def test_the_lock_tool_reads_and_writes_utf8():
 
 def test_the_launcher_calls_timeout_by_its_full_path():
     """Audit F-39: a bare name is looked up in the current folder and on PATH
-    first, so another program called timeout could run instead."""
+    first, so another program called timeout could run instead. The wait
+    loop is gone (F-37/F-38), so no timeout call remains; any that comes
+    back must use the full path."""
     waits = [ln.strip() for ln in START.splitlines() if "/nobreak" in ln]
-    assert waits == [r'"%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul']
+    assert all(ln.startswith(r'"%SystemRoot%\System32\timeout.exe"') for ln in waits), waits
