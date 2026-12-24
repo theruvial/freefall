@@ -985,8 +985,9 @@ async def _run_async(args, cfg: Config) -> int:
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
-    from .act.focus import make_front_app
+    from .act.focus import keys_stay_in_the_terminal, make_front_app
 
+    front_app = make_front_app() if live else None
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1002,7 +1003,8 @@ async def _run_async(args, cfg: Config) -> int:
         ax_chain=None if sys.platform == "win32" else element_chain,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
-        front_app=make_front_app() if live else None,
+        front_app=front_app,
+        refuse_keys_after_prompt=keys_stay_in_the_terminal(live, front_app),
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1287,6 +1289,20 @@ def cmd_run(args) -> int:
     except AgentActing as exc:
         print(f"refusing --live: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if args.live and sys.platform == "win32":
+            _discard_leftover_keys()
+
+
+def _discard_leftover_keys() -> None:
+    """Keys still waiting in the console after a live Windows run would be read
+    by the shell as a command line, and a Return among them would run it."""
+    from .safety.terminal import discard_typeahead
+
+    try:
+        discard_typeahead()
+    except Exception as exc:
+        print(f"warning: could not clear keys left in this terminal ({exc}); check the prompt before pressing Return")
 
 
 # ---------------------------------------------------------------------- replay

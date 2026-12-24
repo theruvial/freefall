@@ -947,3 +947,76 @@ def test_mac_app_name_reads_a_printable_display_name(monkeypatch, out, name):
     calls = fake_mac(monkeypatch, out)
     assert MacFrontApp().app_name(4242) == name
     assert calls == [[focus.LSAPPINFO, "info", "-only", "name", "#4242"]]
+
+
+# ------------------------------------- Windows: no front-app reader (F-01)
+def windows_cli_brain(**kw):
+    """A live Windows CLI brain: a terminal prompt and no front-app reader
+    (the brain's flag, which the CLI sets there)."""
+    brain, sink, ks, sent_front = cli_brain(FakeFront(), **kw)
+    brain.front_app = None
+    brain.refuse_keys_after_prompt = True
+    return brain, sink, ks
+
+
+@pytest.mark.parametrize("line", ['type "hello"', "press return", 'type #1 "hello"', "hold ctrl"])
+def test_on_windows_a_keyboard_line_after_a_terminal_prompt_is_refused(line):
+    brain, sink, ks = windows_cli_brain()
+    said: list[str] = []
+    brain.print = said.append
+    dispatch(brain, "click 10 10")  # asks; the user answers in the terminal
+    t = dispatch(brain, line)
+    assert sink.sent == [("click 10 10", False)]
+    assert t.extra["error"] == loop.KEYS_WOULD_REACH_TERMINAL
+    assert any(loop.KEYS_WOULD_REACH_TERMINAL in s for s in said)
+
+
+def test_on_windows_an_approved_return_is_not_typed_into_the_terminal():
+    brain, sink, ks = windows_cli_brain()
+    t = dispatch(brain, "press return")
+    assert sink.sent == [] and t.extra["error"] == loop.KEYS_WOULD_REACH_TERMINAL
+
+
+def test_on_windows_the_mouse_still_works_after_a_prompt_and_typing_stays_refused():
+    brain, sink, ks = windows_cli_brain()
+    dispatch(brain, "click 10 10")
+    dispatch(brain, 'type "hello"')
+    dispatch(brain, "press tab")
+    assert [line for line, _ in sink.sent] == ["click 10 10"]
+
+
+def test_on_windows_keys_are_sent_while_no_prompt_was_answered():
+    brain, sink, ks = windows_cli_brain(risk=0)
+    dispatch(brain, 'type "hello"')
+    assert sink.sent == [('type "hello"', False)]
+
+
+@pytest.mark.parametrize(
+    ("platform", "live", "expected"),
+    [("win32", True, True), ("win32", False, False), ("darwin", True, False), ("linux", True, False)],
+)
+def test_only_a_live_windows_run_without_a_reader_refuses_keys(monkeypatch, platform, live, expected):
+    monkeypatch.setattr(focus.sys, "platform", platform)
+    assert focus.keys_stay_in_the_terminal(live, None) is expected
+    assert focus.keys_stay_in_the_terminal(live, FakeFront()) is False
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_live_windows_run_discards_leftover_keys_when_it_ends(monkeypatch, fails):
+    from freefall import cli
+    from freefall.safety import terminal
+
+    events = []
+
+    async def run(args, cfg):
+        events.append("run")
+        if fails:
+            raise KeyboardInterrupt
+        return 0
+
+    monkeypatch.setattr(cli, "_run_async", run)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(terminal, "discard_typeahead", lambda *a: events.append("discard"))
+    args = cli.build_parser().parse_args(["run", "--live", "--yes-live", "--provider", "openai:x", "--text", "hi"])
+    assert cli.cmd_run(args) == (130 if fails else 0)
+    assert events == ["run", "discard"]

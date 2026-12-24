@@ -141,5 +141,13 @@ def bring_to_front(
     return None
 
 
+def keys_stay_in_the_terminal(live: bool, front_app: FrontApp | None) -> bool:
+    """Must the CLI stop sending keys once a terminal confirmation was
+    answered? A live Windows run has no front-app reader, so the target cannot
+    be brought back and the approved keys would be typed into the terminal,
+    where the shell may run them (audit F-01, 2026-12-24)."""
+    return live and sys.platform == "win32" and front_app is None
+
+
 def make_front_app() -> FrontApp | None:
     return MacFrontApp() if sys.platform == "darwin" else None

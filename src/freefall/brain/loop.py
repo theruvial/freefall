@@ -95,6 +95,12 @@ STOPPED_BEFORE_SEND = "stopped_before_send"
 # A keyboard line after a terminal confirmation whose target app could not be
 # brought back to the front (issue #236): refused, nothing typed.
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
+# A keyboard line refused because it would be typed into the terminal (a live
+# Windows CLI run after a confirmation; act/focus.py).
+KEYS_WOULD_REACH_TERMINAL = (
+    "a confirmation was answered in this terminal and Freefall cannot bring the target app back on "
+    "Windows, so keys would go to the terminal; nothing was typed (mouse lines still work)"
+)
 # After an approved click while a refocus is due: how long to wait for the
 # app it brings forward to read back as frontmost (_retarget).
 RETARGET_WAIT_S = 0.5
@@ -584,6 +590,7 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        refuse_keys_after_prompt: bool = False,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -601,6 +608,10 @@ class Brain:
         # (`_retarget`). Until a keyboard line has been refocused,
         # `_refocus_due` is set.
         self._refocus_due = False
+        # No front-app reader and a terminal prompt (act/focus.py): once one is
+        # answered the terminal has focus for the rest of the run.
+        self.refuse_keys_after_prompt = refuse_keys_after_prompt
+        self._terminal_answered = False
         self._refocus_target: int | None = None
         self._answered_in: int | None = None
         # The target this line was refocused to; re-read right before the send.
@@ -1404,6 +1415,7 @@ class Brain:
         finally:
             self._answering = False
             self._answered_t = time.monotonic()
+            self._terminal_answered = True
             if self.front_app is not None:
                 self._refocus_due = True
                 self._answered_in = None
@@ -1472,6 +1484,10 @@ class Brain:
         yes at a terminal prompt (`_ask_to_adopt`; system agents and an
         unreadable bundle id are refused without asking). On success the target is kept in `_send_to`
         for `_still_in_front`."""
+        if self.refuse_keys_after_prompt and self._terminal_answered and sends_keys(cmd) and not self._stopping():
+            self._log("refocus", line=cmd.verb, result="keys_would_reach_terminal")
+            self.print(f"  REFUSED {cmd.verb} line: {KEYS_WOULD_REACH_TERMINAL}")
+            return KEYS_WOULD_REACH_TERMINAL
         if not self._refocus_due or self.front_app is None or not sends_keys(cmd) or self._stopping():
             return None
         target, answered_in = self._refocus_target, self._answered_in
