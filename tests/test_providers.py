@@ -302,7 +302,17 @@ def test_working_folder_config_cannot_pick_where_frames_voice_or_logs_go(tmp_pat
     (tmp_path / "freefall.toml").write_text(f"max_turns = 3\n{key} = {literal}\n", encoding="utf-8")
     cfg = load_config()
     assert cfg.max_turns == 3  # harmless settings still apply
-    assert getattr(cfg, key) == getattr(Config(), key)
+    if key == "runs_dir":
+        # F-23: on Windows an unset runs_dir defaults to the profile's data
+        # folder, not the dataclass's "runs" (relative to the working
+        # directory, which only made sense on the dev machines).
+        import sys
+        from pathlib import Path
+
+        expected = str(Path(cfg.data_dir) / "runs") if sys.platform == "win32" else Config().runs_dir
+        assert cfg.runs_dir == expected
+    else:
+        assert getattr(cfg, key) == getattr(Config(), key)
     assert f"ignoring {key} from ./freefall.toml" in capsys.readouterr().err
     # An explicit --config path keeps full trust.
     assert getattr(load_config(tmp_path / "freefall.toml"), key) == value
