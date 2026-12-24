@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, Iterable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -352,9 +352,16 @@ def chord_keys(keys: list[str]) -> set[str]:
     return out - {"fn", "globe"}
 
 
-def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
+def private_drive_shortcut(cmd: Command, platform: str | None = None, held: Iterable[str] = ()) -> bool:
     """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
+    on macOS a screenshot chord. On Windows also every press or key hold that
+    puts the Windows key down, and Ctrl+Shift+Esc (Task Manager), counting the
+    keys already `held` (audit F-29)."""
+    if resolve_platform(platform) == "windows" and cmd.verb in ("press", "hold"):
+        keys = cmd.args["keys"] if cmd.verb == "press" else [cmd.args["key"]]
+        down = chord_keys([*keys, *held])
+        if "cmd" in down or {"control", "shift", "escape"} <= down:
+            return True
     if global_shortcut(cmd, platform):
         return True
     if cmd.verb != "press" or resolve_platform(platform) != "macos":
@@ -888,7 +895,7 @@ class Brain:
         if (
             self.cfg.private_drive
             and not self._releasing
-            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform))
+            and (self._refused_turn or private_drive_shortcut(cmd, self.cfg.platform, self.gate.held))
         ):
             return True
         if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):

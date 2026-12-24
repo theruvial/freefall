@@ -94,3 +94,33 @@ def test_the_session_sets_private_drive_only_for_drive_with_a_shared_app():
             assert not s.brain().cfg.private_drive
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "press win",
+        "press win+e",
+        "press win+d",
+        "press win+shift+s",
+        "press rightwin+v",
+        "press ctrl+win+left",
+        "press ctrl+shift+esc",
+        "press rightctrl+shift+escape",
+        "press ctrl+shift+esc+tab",
+        "hold win",
+    ],
+)
+def test_windows_private_drive_refuses_every_windows_key_chord_and_task_manager(line):
+    """Audit F-29."""
+    assert private_drive_shortcut(parse_line(line), "windows"), line
+
+
+@pytest.mark.parametrize("line", ["press ctrl+c", "press ctrl+shift+t", "press shift+esc", "hold shift", "release win"])
+def test_windows_private_drive_still_runs_ordinary_keys_and_releases(line):
+    assert not private_drive_shortcut(parse_line(line), "windows"), line
+
+
+def test_windows_private_drive_counts_keys_already_held():
+    assert private_drive_shortcut(parse_line("press esc"), "windows", held={"control", "rightshift"})
+    assert not private_drive_shortcut(parse_line("press esc"), "windows", held={"control"})
