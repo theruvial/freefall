@@ -1285,6 +1285,21 @@ fn return_or_space_into_a_password_field_needs_a_yes() {
     }
 }
 
+/// SONNET_FIXES open question 9: the shift symbol in a press line is Shift,
+/// so Shift+Space under either spelling is Space going into the focused
+/// field, and needs the yes like plain Space does.
+#[test]
+fn shift_symbol_space_into_a_password_field_needs_a_yes() {
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    h.tree.borrow_mut()[1].focused = true;
+    let before = h.posted.borrow().len();
+    for (i, line) in ["press ⇧+space", "press shift+space", "press space+⇧"].iter().enumerate() {
+        let r = command(&mut brain, &mut c, json!([bg(&format!("s{i}"), line)]));
+        assert_eq!(r[0]["error"], json!("secure_field"), "{line}: {r:?}");
+    }
+    assert_eq!(h.posted.borrow().len(), before, "nothing posted");
+}
+
 /// Found in review: a focus read that fails (a timeout, a dead bus) counted as "not a
 /// password field", so the keys went out. It counts as one now.
 #[test]

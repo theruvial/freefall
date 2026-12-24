@@ -90,11 +90,13 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-/// A key name as the planner reads it: Return or Space, under any alias.
+/// A key name as the planner reads it: Return, Space or Shift, under any
+/// alias (the shift symbol too: the Windows client reads it as Shift).
 fn submit_key(key: &str) -> Option<&'static str> {
     match key {
         "return" | "enter" | "ret" | "↩" => Some("return"),
         "space" | "spacebar" => Some("space"),
+        "shift" | "⇧" => Some("shift"),
         _ => None,
     }
 }
@@ -108,9 +110,11 @@ fn into_focused_field(line: &Line) -> bool {
         Line::Press { keys } => {
             keys.iter().any(|k| submit_key(k) == Some("return"))
                 || (keys.iter().any(|k| submit_key(k) == Some("space"))
-                    && keys.iter().all(|k| submit_key(k) == Some("space") || k == "shift"))
+                    && keys
+                        .iter()
+                        .all(|k| submit_key(k) == Some("space") || submit_key(k) == Some("shift")))
         }
-        Line::Hold { key } => submit_key(key).is_some(),
+        Line::Hold { key } => matches!(submit_key(key), Some("return") | Some("space")),
         _ => false,
     }
 }
