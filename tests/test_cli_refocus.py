@@ -1040,6 +1040,7 @@ def test_a_live_windows_run_discards_leftover_keys_when_it_ends(monkeypatch, fai
 from freefall.act.focus import WindowsFrontApp, wait_for_target
 
 FRAME_HOST = 555
+EXPLORER = 400
 FRAME_PATH = r"C:\Windows\System32\ApplicationFrameHost.exe"
 
 
@@ -1055,8 +1056,8 @@ class FakeUser32:
         self.allow_set = True
         self.set_calls = []
 
-    def add(self, hwnd, pid, *, visible=True, owner=0, title=""):
-        self.windows[hwnd] = {"pid": pid, "visible": visible, "owner": owner, "title": title}
+    def add(self, hwnd, pid, *, visible=True, owner=0, title="", cls=""):
+        self.windows[hwnd] = {"pid": pid, "visible": visible, "owner": owner, "title": title, "cls": cls}
         self.order.append(hwnd)
 
     def GetForegroundWindow(self):
@@ -1090,6 +1091,10 @@ class FakeUser32:
 
     def GetWindowTextW(self, hwnd, buf, _n):
         buf.value = self.windows[hwnd]["title"]
+        return len(buf.value)
+
+    def GetClassNameW(self, hwnd, buf, _n):
+        buf.value = self.windows[hwnd]["cls"]
         return len(buf.value)
 
 
@@ -1157,6 +1162,18 @@ def test_windows_bundle_id_is_the_image_path_and_app_name_its_file_name():
     assert front.bundle_id(999) is None and front.app_name(999) is None
 
 
+def test_windows_front_window_class_reads_the_foreground_window():
+    front, user32 = win_front({EXPLORER: r"C:\Windows\explorer.exe", TARGET: r"C:\Apps\Target.exe"})
+    user32.add(41, EXPLORER, cls="MultitaskingViewFrame")
+    user32.add(42, TARGET, cls="TargetWindow")
+    user32.foreground = 41
+    assert front.front_window_class() == "MultitaskingViewFrame"
+    user32.foreground = 42
+    assert front.front_window_class() == "TargetWindow"
+    user32.foreground = 0
+    assert front.front_window_class() is None
+
+
 def test_frame_host_windows_are_told_apart_by_window():
     front, user32 = win_front({FRAME_HOST: FRAME_PATH})
     user32.add(31, FRAME_HOST, title="Settings")
@@ -1183,12 +1200,57 @@ def test_wait_for_target_returns_the_app_that_comes_forward():
         if len(sleeps) == 2:
             front.front = TARGET
 
-    assert wait_for_target(front, TERMINAL, timeout_s=1.0, poll_s=0.25, sleep=sleep) == TARGET
+    # A longer wait than the flip: the target now has to stay in front for
+    # about a second before it counts (audit A2-5).
+    assert wait_for_target(front, TERMINAL, timeout_s=3.0, poll_s=0.25, sleep=sleep) == TARGET
 
 
 def test_wait_for_target_gives_up_after_the_timeout():
     front = FakeFront(front=TERMINAL)
     assert wait_for_target(front, TERMINAL, timeout_s=0.5, poll_s=0.25, sleep=lambda s: None) is None
+
+
+class ScriptedFront:
+    """front_pid and front_window_class read from one script of
+    (pid, window class) readings; the last reading repeats."""
+
+    def __init__(self, readings):
+        self.readings = list(readings)
+        self.at = 0
+        self.current = (None, None)
+
+    def front_pid(self):
+        self.current = self.readings[min(self.at, len(self.readings) - 1)]
+        self.at += 1
+        return self.current[0]
+
+    def front_window_class(self):
+        return self.current[1]
+
+
+def test_wait_for_target_skips_the_alt_tab_switcher_and_takes_the_app_that_stays():
+    """Audit A2-5: while the user holds Alt+Tab, the switcher — an
+    explorer.exe window — is in front, sometimes for seconds. It must not
+    be recorded as the target; the app that comes forward after it and
+    stays is."""
+    front = ScriptedFront(
+        [(TERMINAL, "ConsoleWindowClass")]
+        + [(EXPLORER, "MultitaskingViewFrame")] * 6
+        + [(TARGET, "TargetWindow")] * 5
+    )
+    assert wait_for_target(front, TERMINAL, timeout_s=5.0, poll_s=0.25, sleep=lambda s: None) == TARGET
+
+
+def test_wait_for_target_does_not_take_an_app_that_only_passes_through():
+    front = ScriptedFront(
+        [(TERMINAL, "ConsoleWindowClass"), (OTHER, "OtherWindow")] + [(TARGET, "TargetWindow")] * 5
+    )
+    assert wait_for_target(front, TERMINAL, timeout_s=5.0, poll_s=0.25, sleep=lambda s: None) == TARGET
+
+
+def test_wait_for_target_times_out_when_only_the_desktop_comes_forward():
+    front = ScriptedFront([(TERMINAL, "ConsoleWindowClass"), (EXPLORER, "Progman")])
+    assert wait_for_target(front, TERMINAL, timeout_s=1.0, poll_s=0.25, sleep=lambda s: None) is None
 
 
 class UserBringFront(FakeFront):

@@ -129,6 +129,24 @@ FRAME_HOST_EXE = "applicationframehost.exe"
 # bring the target app to the front (the brain records it as the target).
 TARGET_WAIT_S = 30.0
 TARGET_POLL_S = 0.25
+# How long an app has to stay in front before wait_for_target takes it as
+# the target (audit A2-5).
+TARGET_STABLE_S = 1.0
+# Foreground window classes that are the shell itself, not an app the user
+# switched to: the Alt+Tab switcher, the taskbar and the desktop — all
+# windows of explorer.exe, so the pid alone cannot tell them from a real
+# Explorer window.
+SHELL_WINDOW_CLASSES = frozenset(
+    {
+        "MultitaskingViewFrame",  # the Alt+Tab / Task View switcher
+        "XamlExplorerHostIslandWindow",  # the switcher on Windows 11
+        "Shell_TrayWnd",  # the taskbar
+        "Shell_SecondaryTrayWnd",  # a second display's taskbar
+        "Progman",  # the desktop
+        "WorkerW",  # the desktop window behind the icons
+        "NotifyIconOverflowWindow",  # the tray overflow flyout
+    }
+)
 
 
 class WindowsFrontApp:
@@ -218,6 +236,22 @@ class WindowsFrontApp:
         if self._is_frame_host(pid):
             return self._frame_id(hwnd, pid)
         return pid
+
+    def front_window_class(self) -> str | None:
+        """The foreground window's class name — what tells the shell's own
+        windows (the Alt+Tab switcher, the taskbar, the desktop) from an
+        app's window when both belong to explorer.exe. None when it cannot
+        be read."""
+        try:
+            hwnd = self._user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            buf = ctypes.create_unicode_buffer(256)
+            if not self._user32.GetClassNameW(hwnd, buf, 256):
+                return None
+        except Exception:
+            return None
+        return buf.value or None
 
     def _top_window(self, pid: int) -> int | None:
         """The process's topmost visible unowned window (its frame window
@@ -314,6 +348,20 @@ def bring_to_front(
     return None
 
 
+def _front_is_shell_window(front: FrontApp) -> bool:
+    """Whether the window in front is one of the shell's own (the Alt+Tab
+    switcher, the taskbar, the desktop). Only the Windows reader can say —
+    it reads the foreground window's class; another reader's front window
+    is an app's, and an unreadable class is not read as the shell's."""
+    read = getattr(front, "front_window_class", None)
+    if read is None:
+        return False
+    try:
+        return read() in SHELL_WINDOW_CLASSES
+    except Exception:
+        return False
+
+
 def wait_for_target(
     front: FrontApp,
     answered_in: int,
@@ -325,14 +373,30 @@ def wait_for_target(
     than `answered_in` (the terminal the user just answered in) is in front,
     and return it as the run's target. None when the wait runs out: no
     target is known, keyboard lines stay refused until one is (an approved
-    click may still set it, as after a prompt)."""
-    front_pid = None
+    click may still set it, as after a prompt).
+
+    The app has to stay in front for about a second, and the shell's own
+    windows never count (audit A2-5): while the user Alt+Tabs or clicks
+    the taskbar, the switcher, the taskbar or the desktop — all
+    explorer.exe — is in front for a moment, and taking it as the target
+    would leave every keyboard line refused as another app being in
+    front. The switcher can also sit in front for seconds while Alt is
+    held, which the stability window alone cannot rule out."""
+    candidate: int | None = None
+    stable_s = 0.0
     for i in range(max(1, round(timeout_s / poll_s))):
         if i:
             sleep(poll_s)
-        front_pid = front.front_pid()
-        if front_pid is not None and front_pid != answered_in:
-            return front_pid
+        pid = front.front_pid()
+        if pid is None or pid == answered_in or _front_is_shell_window(front):
+            candidate, stable_s = None, 0.0
+            continue
+        if pid == candidate:
+            stable_s += poll_s
+        else:
+            candidate, stable_s = pid, 0.0
+        if stable_s >= TARGET_STABLE_S:
+            return candidate
     return None
 
 
