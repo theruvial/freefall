@@ -155,7 +155,11 @@ model only when you named one (`decider` / `stt` in the config file,
 `FREEFALL_DECIDER` / `FREEFALL_STT`, `--decider` / `--stt`). Both
 clients print at the start of every run which hosted services the brain sends
 the screen, text or audio to, from its `session.created`; a job an older brain
-does not report is printed as "an unknown service". `Freefall.AppImage brain`
+does not report is printed as "an unknown service". The brain reports each
+job's server there too (`job_hosts`), and the report is what is named: a
+self-hosted server whose address nobody reports is named as "address not
+reported by the brain", never as staying on this computer.
+`Freefall.AppImage brain`
 and `freefall-brain.cmd` run by hand do not add the flag.
 
 Consent before the first frame: a run without `--text` connects, prints
@@ -167,11 +171,14 @@ frame (`--yes` accepts without asking; no terminal and no `--yes` sends no
 frame). What is shared and how to stop is printed after the yes. The yes is
 kept per recipient in `~/.freefall/client-consent.json`
 (`%USERPROFILE%\.freefall` on Windows), and a run that names a service not
-accepted yet asks again, as the Mac app's disclosure does. `--fake` runs send
-the fixture frame and do not ask.
+accepted yet asks again, as the Mac app's disclosure does. A brain this
+launch did not start is named as a recipient itself ("a Freefall brain this
+launch did not start"), asks on every run even after an earlier yes, and
+its answer is never kept. `--fake` runs send the fixture frame and do not
+ask.
 
-Owner proof: a launcher that starts the brain (AppRun, `freefall.cmd`, the
-Windows client's own start) gives it a fresh 32-byte token in
+Owner proof: a launcher that starts the brain (AppRun, the Windows client's
+own start) gives it a fresh 32-byte token in
 `FREEFALL_OWNER_TOKEN`, and the client the same token with
 `FREEFALL_OWNER_BRAIN` naming that brain's URL. The client proves the token
 with HMAC-SHA256 over a fresh nonce in `session.create` and stops with "brain
