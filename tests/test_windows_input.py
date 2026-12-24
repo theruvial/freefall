@@ -132,6 +132,42 @@ def test_mouse_buttons_and_double_click(backend):
     assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK]
 
 
+def test_swapped_mouse_buttons_make_left_the_users_primary_button(backend):
+    # Audit F-36: with the mouse buttons swapped in Windows (SM_SWAPBUTTON),
+    # the user's primary button is the physical right one. SendInput's LEFT
+    # flags reach the physical left button, so a "left" press must go out
+    # with the RIGHT flags to land on the button the user means; click,
+    # double, drag, hold and release all plan as mouse_down/mouse_up, so the
+    # backend is the one translation point.
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    b, sent = backend
+    b._user32.GetSystemMetrics = lambda metric: 1 if metric == W.SM_SWAPBUTTON else 0
+    b.post(OSEvent("mouse_down", 10, 20, button="left"))
+    assert sent[-1][-1].mi.dwFlags == W.MOUSEEVENTF_RIGHTDOWN
+    b.post(OSEvent("mouse_up", button="left"))
+    assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_RIGHTUP]
+    b.post(OSEvent("mouse_down", button="right"))
+    assert sent[-1][-1].mi.dwFlags == W.MOUSEEVENTF_LEFTDOWN
+    b.post(OSEvent("mouse_up", button="right"))
+    assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_LEFTUP]
+    b.post(OSEvent("mouse_down", button="middle"))
+    assert sent[-1][-1].mi.dwFlags == W.MOUSEEVENTF_MIDDLEDOWN
+
+
+def test_unswapped_mouse_buttons_keep_the_plain_flags(backend):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    b, sent = backend
+    b._user32.GetSystemMetrics = lambda metric: 0
+    b.post(OSEvent("mouse_down", button="left"))
+    assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_LEFTDOWN]
+    b.post(OSEvent("mouse_down", button="right"))
+    assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_RIGHTDOWN]
+
+
 def test_scroll_directions_and_wheel_units(backend):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent

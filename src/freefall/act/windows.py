@@ -38,6 +38,9 @@ SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
+# Non-zero when the user swapped the mouse buttons (the primary button is
+# the physical right one).
+SM_SWAPBUTTON = 23
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -194,6 +197,32 @@ class WindowsBackend:
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+        self._user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        self._user32.GetSystemMetrics.restype = ctypes.c_int
+
+    def _buttons_swapped(self) -> bool:
+        """The user swapped the mouse buttons in Windows (SM_SWAPBUTTON):
+        their primary button is the physical right one. SendInput's LEFT
+        flags always reach the physical left button, so "left" must go out
+        with the RIGHT flags to land on the button the user means by it
+        (audit F-36). The metric cannot be read: not swapped, as before."""
+        get = getattr(self._user32, "GetSystemMetrics", None)
+        if get is None:
+            return False
+        try:
+            return bool(get(SM_SWAPBUTTON))
+        except Exception:
+            return False
+
+    def _button_flag(self, table: dict[str, int], button: str) -> int:
+        """The SendInput flag for `button` (a key of `table`), with left and
+        right exchanged when the user swapped the buttons; the middle button
+        never moves. Click, double click, drag, hold and release are all
+        planned as mouse_down/mouse_up, so this one translation covers them
+        alike."""
+        if button in ("left", "right") and self._buttons_swapped():
+            button = "right" if button == "left" else "left"
+        return table[button]
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -241,11 +270,11 @@ class WindowsBackend:
             if e.kind == "mouse_down":
                 if e.button not in BUTTON_DOWN:
                     raise ValueError(f"unknown mouse button {e.button!r}")
-                inputs.append(_mouse_input(BUTTON_DOWN[e.button]))
+                inputs.append(_mouse_input(self._button_flag(BUTTON_DOWN, e.button)))
             elif e.kind == "mouse_up":
                 if e.button not in BUTTON_UP:
                     raise ValueError(f"unknown mouse button {e.button!r}")
-                inputs.append(_mouse_input(BUTTON_UP[e.button]))
+                inputs.append(_mouse_input(self._button_flag(BUTTON_UP, e.button)))
             elif e.kind == "scroll":
                 # OSEvent scroll deltas are CGEvent line units: vertical negative
                 # = down (Windows wheel negative = down), horizontal positive =
