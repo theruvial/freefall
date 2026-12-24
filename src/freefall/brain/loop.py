@@ -619,6 +619,7 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
+        self._verify_unjudged = False  # the last done check was answered without a verdict (A2-1)
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
@@ -2896,6 +2897,7 @@ class Brain:
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
         self._verify_held = None
+        self._verify_unjudged = False
         if self._frames_held_now() and (why := await self._wait_frames()) is not None:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
@@ -2908,7 +2910,14 @@ class Brain:
             text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
             images=[frame],
         )
-        if not answers or answers[0].probability is None:
+        if not answers:
+            return None
+        if answers[0].probability is None:
+            # The checker answered but gave no verdict (the offline checker
+            # cannot judge "is it done"): the caller ends the run as done,
+            # marked not checked, instead of unverified (A2-1).
+            self._verify_unjudged = True
+            self.print("step_done gave no verdict; the run ends as done, not checked")
             return None
         p = answers[0].probability
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
@@ -3211,6 +3220,15 @@ class Brain:
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
+                if self.cfg.verify_done and not self.cfg.dry_run and p is None and self._verify_unjudged:
+                    # The checker answered but could not judge (the offline
+                    # checker gives no step_done verdict): the model's done
+                    # stands, marked as not checked, with no error (A2-1).
+                    # A low score is a judgement and stays unverified below,
+                    # as does a checker that never answered at all.
+                    result.status, result.summary = "done", f"{summary} (not checked)"
+                    self._log("done_check", ok=True, checked=False)
+                    break
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary

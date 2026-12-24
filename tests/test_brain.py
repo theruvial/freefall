@@ -304,7 +304,12 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     assert len(provider.calls) == 1 and len(clicks(backend)) == 1
 
 
-def test_missing_step_done_probability_is_unverified():
+def test_missing_step_done_probability_ends_done_not_checked():
+    """A2-1: the checker answered but gave no verdict (the offline checker
+    cannot judge "is it done"). The run ends as done, marked not checked:
+    reporting it as stopped made callers repeat work that was finished.
+    A low score is a judgement and still ends unverified, and so does a
+    checker that never answers (the timeout test above)."""
     from freefall.decide.base import Answer
 
     class NoProbability(FakeDecider):
@@ -313,7 +318,8 @@ def test_missing_step_done_probability_is_unverified():
 
     brain, *_ = make('done "ready"\n', decider=NoProbability(), dry_run=False)
     result = asyncio.run(brain.run("check the label"))
-    assert result.status == "unverified" and result.verified_p is None
+    assert result.status == "done" and result.verified_p is None
+    assert result.error is None and result.summary == "ready (not checked)"
 
 
 def test_missing_verifier_preserves_dry_run_and_explicit_opt_out():
