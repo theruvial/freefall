@@ -2392,13 +2392,14 @@ class Brain:
 
     def _return_send(self, cmd: Command, focused: list[dict]) -> tuple[str, list[dict]] | None:
         """For Return (or Enter, held or pressed, with or without modifiers,
-        or a typed line break): the text typed before it and the field it
-        lands in. None for any other line."""
+        or a typed line break, or Control+M / Control+J, which run a line
+        like Return and so send like it, audit F-06): the text typed before
+        it and the field it lands in. None for any other line."""
         v, a = cmd.verb, cmd.args
         if v == "press":
-            return (self._typed, focused) if RETURN_KEYS & set(a.get("keys", [])) else None
+            return (self._typed, focused) if (RETURN_KEYS & set(a.get("keys", [])) or return_chord(cmd)) else None
         if v == "hold":
-            return (self._typed, focused) if a.get("key") in RETURN_KEYS else None
+            return (self._typed, focused) if (a.get("key") in RETURN_KEYS or return_chord(cmd)) else None
         if v in ("type", "el_type"):
             text = a.get("text", "")
             if not has_line_break(text):
@@ -2412,13 +2413,14 @@ class Brain:
     def _presses_focused(cmd: Command) -> bool:
         """Space or Return reaching what has focus: pressed or held (Space
         with Shift at most; Cmd+Space is a shortcut), or typed (a space or a
-        line break)."""
+        line break). Control+M and Control+J press the focused control like
+        Return does (audit F-06)."""
         v, a = cmd.verb, cmd.args
         if v == "press":
             keys = set(a["keys"])
-            return bool(keys & RETURN_KEYS) or ("space" in keys and keys <= {"space", "shift"})
+            return bool(keys & RETURN_KEYS) or return_chord(cmd) or ("space" in keys and keys <= {"space", "shift"})
         if v == "hold":
-            return a.get("key") in FOCUS_KEYS or a.get("key") in RETURN_KEYS
+            return a.get("key") in FOCUS_KEYS or a.get("key") in RETURN_KEYS or return_chord(cmd)
         return v == "type" and (" " in a["text"] or has_line_break(a["text"]))
 
     def _sends(self, cmd: Command, focused: list[dict]) -> bool:

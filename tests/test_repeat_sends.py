@@ -13,6 +13,7 @@ from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig
 from freefall.brain.loop import is_search_field
+from freefall.commands import parse_line
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
@@ -126,6 +127,33 @@ def test_cmd_return_and_typed_line_breaks_are_sends(first, second):
     brain, _, asked, _ = _brain([first, second], max_turns=2)
     asyncio.run(brain.run("reply to the email from Alex"))
     assert len(asked) == 1 and "sends again" in asked[0][1]
+
+
+def test_ctrl_m_and_ctrl_j_are_return_for_send_tracking():
+    """Audit F-06 leftover: the gate has long read Control+M and Control+J
+    as Return; the brain's send tracking (_return_send, _presses_focused)
+    only looked for Return itself, so a message sent with one of them was
+    not a tracked send and sending it again never asked."""
+    brain, _, _, _ = _brain(['type "hello"\ndone "x"\n'], max_turns=1)
+    brain._typed = "hello"
+    field = {"id": 1, "role": "AXTextArea", "name": "Message"}
+    for line in ("press ctrl+m", "press ctrl+j"):
+        cmd = parse_line(line)
+        assert brain._return_send(cmd, [field]) == ("hello", [field])
+        assert brain._presses_focused(cmd)
+    assert brain._return_send(parse_line("press ctrl+x"), [field]) is None
+    assert not brain._presses_focused(parse_line("press ctrl+x"))
+
+
+@pytest.mark.parametrize("chord", ["ctrl+m", "ctrl+j"])
+def test_the_same_send_by_ctrl_m_asks_again(chord):
+    """A message sent with Control+M or Control+J is one send: typing it
+    again and pressing the chord again asks, like Return does."""
+    script = f'type "hello"\npress {chord}\ntype "hello"\npress {chord}\ndone "sent"\n'
+    brain, backend, asked, _ = _brain([script], answers=[True, True, True], max_turns=1)
+    asyncio.run(brain.run("send hello to Sam"))
+    resend = [why for _, why in asked if "sends again" in why]
+    assert len(resend) == 1 and "same message" in resend[0]
 
 
 def test_return_with_nothing_typed_outside_a_chat_task_never_asks_again():
