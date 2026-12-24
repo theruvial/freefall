@@ -13,7 +13,8 @@ the user's own configuration instead of taking the caller's word:
   config.CWD_CONFIG_UNTRUSTED). An entry without a model (`openrouter`)
   allows any model of that vendor, and `*` allows any spec (the user opts
   out of the check);
-- local ones that send nothing off this computer: the offline deciders, the
+- local ones that send nothing off this computer: the offline deciders (not
+  the test decider `fake`, which must be configured or listed), the
   scripted `fake` provider, and self-hosted servers (Ollama, LM Studio,
   vLLM, OpenAI-compatible, Nemotron) whose configured address is loopback.
 
@@ -139,13 +140,25 @@ def configured(kind: str, cfg: Config) -> list[str]:
     return [cfg.provider, *cfg.allowed_providers]
 
 
+def _test_decider(kind: str, spec: str) -> bool:
+    """The scripted decider, alone or as the model behind `structured:`. It
+    sends nothing, but it scores every action as no risk, so being local does
+    not let a caller pick it (audit F-03, 2026-12-24)."""
+    if kind != "decider":
+        return False
+    vendor, rest = split_spec(spec)
+    if vendor == "structured":
+        vendor = split_spec(rest)[0]
+    return vendor == "fake"
+
+
 def check(kind: str, spec: object, cfg: Config) -> str:
     """`spec` if the user configured it or it is local, else ValueError."""
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
-    if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
+    if any(_same(spec, a) for a in allowed) or (is_local(kind, spec, cfg) and not _test_decider(kind, spec)):
         return spec
     setting = "allowed_deciders" if kind == "decider" else "allowed_providers"
     raise ValueError(

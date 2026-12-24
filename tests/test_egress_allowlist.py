@@ -141,3 +141,15 @@ def test_the_allowlist_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("FREEFALL_ALLOWED_PROVIDERS", "openrouter,anthropic:claude-x")
     cfg = config_mod.load_config()
     assert cfg.allowed_providers == ["openrouter", "anthropic:claude-x"]
+
+
+@pytest.mark.parametrize("spec", ["fake", "fake:x", " fake", "structured:fake", 'structured:fake:{"answers": []}'])
+def test_a_caller_cannot_pick_the_test_decider(spec):
+    """The fake decider scores every action as no risk (audit F-03)."""
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("decider", spec, _cfg())
+
+
+@pytest.mark.parametrize("cfg", [{"decider": "fake"}, {"allowed_deciders": ["fake"]}, {"allowed_deciders": ["*"]}])
+def test_the_test_decider_is_accepted_when_the_user_configured_it(cfg):
+    assert egress.check("decider", "fake", _cfg(**cfg)) == "fake"
