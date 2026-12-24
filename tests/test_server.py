@@ -403,6 +403,7 @@ def test_local_observe_uses_capture_settings(monkeypatch):
             jpeg_quality=50,
             change_threshold=4.0,
             heartbeat_s=5.0,
+            mcp_local_capture=True,  # this test is the local fallback itself (audit A-2)
         )
         session = Session(cfg)
         async with create_connected_server_and_client_session(build(session)) as client:
@@ -425,7 +426,9 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
-    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    monkeypatch.setattr(
+        "freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake", mcp_local_capture=True)
+    )
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
     monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)

@@ -64,6 +64,26 @@ class LiveStartError(ValueError):
     """Live mode did not start, and the client already got a live.state saying why."""
 
 
+# The calls that need the screen. On the local fallback session (no client
+# connected: the MCP server using the brain itself) they would make the
+# brain capture this computer, and that capture cannot mask password
+# managers — only a client's capture can (audit A-2). They are refused
+# unless the user opted in (config mcp_local_capture), and with the opt-in
+# their results carry LOCAL_CAPTURE_NOTE.
+LOCAL_CAPTURE_OPS = ("observe", "run_task", "act", "decide")
+LOCAL_CAPTURE_REFUSAL = (
+    "no Freefall client is connected, so this brain would capture this computer's screen itself, "
+    "and that capture does not mask password managers. Start the Freefall app (or another Freefall "
+    "client) so it can capture, or if you accept the unmasked capture, allow it with "
+    "FREEFALL_MCP_LOCAL_CAPTURE=1 (mcp_local_capture in your user config; a working-directory "
+    "config cannot set it)"
+)
+LOCAL_CAPTURE_NOTE = (
+    "this used a capture on this computer by the brain itself (no Freefall client is connected), "
+    "so password managers are not masked in it"
+)
+
+
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
 
@@ -1724,6 +1744,12 @@ class Session:
             await self.stop(False)
 
     async def call(self, op, **args):
+        # The local fallback (no client connected) may not start capturing
+        # this computer unless the user opted in: checked before anything
+        # can start a capture (audit A-2).
+        local_capture = self.local and getattr(self.cfg, "mcp_local_capture", False)
+        if self.local and op in LOCAL_CAPTURE_OPS and not local_capture:
+            raise ValueError(LOCAL_CAPTURE_REFUSAL)
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
@@ -1753,13 +1779,16 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
-                return dict(
+                out = dict(
                     jpeg=f.b64(),
                     seq=f.seq,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+                if local_capture:
+                    out["capture_note"] = LOCAL_CAPTURE_NOTE
+                return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
@@ -1790,7 +1819,10 @@ class Session:
                         except ValueError as exc:
                             log(f"refused run_task: {exc}")
                             raise
-                return await self.start(**args, user=False)  # an MCP client, not the user
+                out = await self.start(**args, user=False)  # an MCP client, not the user
+                if local_capture:
+                    out["capture_note"] = LOCAL_CAPTURE_NOTE
+                return out
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
@@ -1801,13 +1833,16 @@ class Session:
 
                 self.job = asyncio.create_task(act())
                 try:
-                    return await self.job
+                    out = await self.job
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:
                     await self.label("Listening")
+                if local_capture:
+                    return [*out, LOCAL_CAPTURE_NOTE]
+                return out
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task
@@ -1825,6 +1860,9 @@ class Session:
                 finally:
                     if thinking and self.status == "Thinking":
                         await self.label(before)
-                return [asdict(a) for a in answers]
+                out = [asdict(a) for a in answers]
+                if local_capture:
+                    out = [{**a, "capture_note": LOCAL_CAPTURE_NOTE} for a in out]
+                return out
             case _:
                 raise ValueError("unknown operation")

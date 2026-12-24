@@ -96,6 +96,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
+        # The MCP fallback's own capture of this computer's screen, unmasked.
+        "mcp_local_capture",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -244,6 +246,13 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # MCP with no Freefall client connected: may the brain capture this
+    # computer's screen itself (the MCP server's local fallback session)?
+    # That capture cannot mask password managers — only a client's capture
+    # can — so it is off unless the user turns it on here or with
+    # FREEFALL_MCP_LOCAL_CAPTURE. A working-directory config may not set
+    # it (CWD_CONFIG_UNTRUSTED).
+    mcp_local_capture: bool = False
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

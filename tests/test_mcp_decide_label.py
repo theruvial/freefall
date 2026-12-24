@@ -16,7 +16,9 @@ QUESTION = {"name": "q", "kind": "predicate", "instructions": "Is a dialog open?
 
 def session(cfg):
     """A local session with a fake capture and one frame: no real screen
-    capture, so the result does not depend on the screen or on test order."""
+    capture, so the result does not depend on the screen or on test order.
+    The local fallback may capture only with the user's opt-in (audit
+    A-2), which these sessions exercise, so it is set here."""
     s = Session(cfg)
     s.capture = SimpleNamespace(stop=Mock())
     s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now()))
@@ -29,7 +31,7 @@ def labels(session):
 
 def test_decide_shows_thinking_then_listening():
     async def run():
-        s = session(Config(decider="fake"))
+        s = session(Config(decider="fake", mcp_local_capture=True))
         s.emit = AsyncMock()
         try:
             answers = await s.call("decide", questions=[QUESTION])
@@ -43,7 +45,7 @@ def test_decide_shows_thinking_then_listening():
 
 def test_decide_during_a_task_keeps_the_task_label():
     async def run():
-        s = session(Config(decider="fake"))
+        s = session(Config(decider="fake", mcp_local_capture=True))
         s.emit = AsyncMock()
         s.status = "Working"
         try:
@@ -57,7 +59,7 @@ def test_decide_during_a_task_keeps_the_task_label():
 
 def test_a_failed_decide_still_goes_back_to_listening():
     async def run():
-        s = session(Config(decider="fake"))
+        s = session(Config(decider="fake", mcp_local_capture=True))
         s.emit = AsyncMock()
         try:
             try:
