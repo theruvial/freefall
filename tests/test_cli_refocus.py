@@ -846,8 +846,22 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
+def test_windows_has_a_front_app_reader_and_falls_back_when_it_cannot_load(monkeypatch):
+    """Audit F-01: Windows gets a reader too; when it cannot be built (no
+    user32), make_front_app returns None and the CLI keeps the old refusal
+    (keys_stay_in_the_terminal)."""
+
+    class FakeWin:
+        pass
+
+    monkeypatch.setattr(focus, "WindowsFrontApp", FakeWin)
     monkeypatch.setattr(focus.sys, "platform", "win32")
+    assert isinstance(make_front_app(), FakeWin)
+
+    def broken():
+        raise OSError("user32 unavailable")
+
+    monkeypatch.setattr(focus, "WindowsFrontApp", broken)
     assert make_front_app() is None
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
@@ -1020,3 +1034,266 @@ def test_a_live_windows_run_discards_leftover_keys_when_it_ends(monkeypatch, fai
     args = cli.build_parser().parse_args(["run", "--live", "--yes-live", "--provider", "openai:x", "--text", "hi"])
     assert cli.cmd_run(args) == (130 if fails else 0)
     assert events == ["run", "discard"]
+
+
+# ------------------------------------------------ the Windows reader (F-01)
+from freefall.act.focus import WindowsFrontApp, wait_for_target
+
+FRAME_HOST = 555
+FRAME_PATH = r"C:\Windows\System32\ApplicationFrameHost.exe"
+
+
+class FakeUser32:
+    """user32 as WindowsFrontApp calls it. `windows`: hwnd -> pid, visible,
+    owner, title. `order`: hwnds in z-order, top first. `foreground`: the
+    hwnd in front. `allow_set`: SetForegroundWindow is obeyed."""
+
+    def __init__(self):
+        self.windows = {}
+        self.order = []
+        self.foreground = 0
+        self.allow_set = True
+        self.set_calls = []
+
+    def add(self, hwnd, pid, *, visible=True, owner=0, title=""):
+        self.windows[hwnd] = {"pid": pid, "visible": visible, "owner": owner, "title": title}
+        self.order.append(hwnd)
+
+    def GetForegroundWindow(self):
+        return self.foreground
+
+    def GetWindowThreadProcessId(self, hwnd, pid_ref):
+        pid_ref._obj.value = self.windows[hwnd]["pid"]
+        return 1
+
+    def GetTopWindow(self, _parent):
+        return self.order[0] if self.order else 0
+
+    def GetWindow(self, hwnd, cmd):
+        if cmd == 4:  # GW_OWNER
+            return self.windows[hwnd]["owner"]
+        nxt = self.order.index(hwnd) + 1  # GW_HWNDNEXT
+        return self.order[nxt] if nxt < len(self.order) else 0
+
+    def IsWindowVisible(self, hwnd):
+        return self.windows[hwnd]["visible"]
+
+    def SetForegroundWindow(self, hwnd):
+        self.set_calls.append(hwnd)
+        if not self.allow_set:
+            return 0
+        self.foreground = hwnd
+        return 1
+
+    def GetWindowTextLengthW(self, hwnd):
+        return len(self.windows[hwnd]["title"])
+
+    def GetWindowTextW(self, hwnd, buf, _n):
+        buf.value = self.windows[hwnd]["title"]
+        return len(buf.value)
+
+
+class FakeKernel32:
+    """kernel32 as WindowsFrontApp calls it: pid -> image path."""
+
+    def __init__(self, paths):
+        self.paths = paths
+
+    def OpenProcess(self, _access, _inherit, pid):
+        return pid if pid in self.paths else 0
+
+    def QueryFullProcessImageNameW(self, handle, _flags, buf, size_ref):
+        buf.value = self.paths[handle]
+        size_ref._obj.value = len(buf.value)
+        return 1
+
+    def CloseHandle(self, _handle):
+        return 1
+
+
+def win_front(paths=None):
+    user32 = FakeUser32()
+    if paths is None:
+        paths = {TARGET: r"C:\Apps\Target.exe", TERMINAL: r"C:\Apps\Terminal.exe", OTHER: r"C:\Apps\Dialog.exe"}
+    return WindowsFrontApp(user32, FakeKernel32(paths)), user32
+
+
+def test_windows_front_pid_is_the_foreground_windows_process():
+    front, user32 = win_front()
+    user32.add(11, TERMINAL)
+    user32.add(12, TARGET)
+    user32.foreground = 12
+    assert front.front_pid() == TARGET
+    user32.foreground = 0
+    assert front.front_pid() is None
+
+
+def test_windows_activate_brings_the_top_visible_window_forward():
+    front, user32 = win_front()
+    user32.add(21, TARGET, visible=False)  # hidden window of the target: skipped
+    user32.add(22, TARGET)
+    user32.add(23, OTHER)
+    assert front.activate(TARGET) is True
+    assert user32.set_calls == [22] and user32.foreground == 22
+
+
+def test_windows_activate_reports_a_declined_set_foreground_window():
+    front, user32 = win_front()
+    user32.add(21, TARGET)
+    user32.allow_set = False
+    assert front.activate(TARGET) is False
+    assert front.activate(999) is False and user32.set_calls == [21]
+
+
+def test_windows_open_app_never_relaunches_by_pid():
+    front, _user32 = win_front()
+    assert front.open_app(TARGET) is False
+
+
+def test_windows_bundle_id_is_the_image_path_and_app_name_its_file_name():
+    front, _user32 = win_front()
+    assert front.bundle_id(TARGET) == r"C:\Apps\Target.exe"
+    assert front.app_name(TARGET) == "Target"
+    assert front.bundle_id(999) is None and front.app_name(999) is None
+
+
+def test_frame_host_windows_are_told_apart_by_window():
+    front, user32 = win_front({FRAME_HOST: FRAME_PATH})
+    user32.add(31, FRAME_HOST, title="Settings")
+    user32.add(32, FRAME_HOST, title="Store")
+    user32.foreground = 31
+    settings = front.front_pid()
+    user32.foreground = 32
+    store = front.front_pid()
+    assert settings is not None and store is not None and settings != store
+    assert settings < 0 and store < 0  # session ids, not the shared pid
+    user32.foreground = 31
+    assert front.front_pid() == settings  # the same window keeps its id
+    assert front.app_name(settings) == "Settings"
+    assert front.bundle_id(settings) == FRAME_PATH
+    assert front.activate(store) is True and user32.set_calls == [32]
+
+
+def test_wait_for_target_returns_the_app_that_comes_forward():
+    front = FakeFront(front=TERMINAL)
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) == 2:
+            front.front = TARGET
+
+    assert wait_for_target(front, TERMINAL, timeout_s=1.0, poll_s=0.25, sleep=sleep) == TARGET
+
+
+def test_wait_for_target_gives_up_after_the_timeout():
+    front = FakeFront(front=TERMINAL)
+    assert wait_for_target(front, TERMINAL, timeout_s=0.5, poll_s=0.25, sleep=lambda s: None) is None
+
+
+class UserBringFront(FakeFront):
+    """Activation never brings the target forward; the user may click it."""
+
+    USER_BRING_WAIT_S = 5.0
+
+    def __init__(self, *a, flip_after=None, **kw):
+        kw.setdefault("obeys", False)
+        super().__init__(*a, **kw)
+        self.flip_after = flip_after
+
+    def front_pid(self):
+        pid = super().front_pid()
+        if self.flip_after is not None and self.reads > self.flip_after:
+            self.front = TARGET
+            return TARGET
+        return pid
+
+
+def test_a_keyboard_line_waits_for_the_user_to_click_the_target_forward(monkeypatch):
+    no_wait(monkeypatch)
+    monkeypatch.setattr(loop, "USER_BRING_POLL_S", 0.0)
+    front = UserBringFront(flip_after=40)
+    brain, sink, ks, sent_front = cli_brain(front)
+    prints = []
+    brain.print = prints.append
+    dispatch(brain, 'type "hello"')
+    assert any("click the target app's window" in p for p in prints)
+    assert sent_front == [TARGET]
+
+
+def test_a_keyboard_line_is_refused_when_the_user_never_brings_the_target(monkeypatch):
+    no_wait(monkeypatch)
+    monkeypatch.setattr(loop, "USER_BRING_POLL_S", 0.0)
+    front = UserBringFront()
+    front.USER_BRING_WAIT_S = 0.05
+    brain, sink, ks, sent_front = cli_brain(front)
+    prints = []
+    brain.print = prints.append
+    dispatch(brain, 'type "hello"')
+    assert any("click the target app's window" in p for p in prints)
+    assert sent_front == [] and sink.sent == []
+
+
+def seeded_brain(front, target, answered_in):
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.providers.fake import FakeProvider
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import Frame
+    from test_brain import DISPLAY
+    from test_stop_before_send import Gate, Sink
+
+    clock = SessionClock()
+    ring = FrameRing()
+    ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DISPLAY))
+    ks = KillSwitch()
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    gate = Gate(decider, platform="macos", live=False)
+    sink = Sink(DryRunBackend(), clock, ks)
+    brain = Brain(
+        provider=FakeProvider(script='done "x"\n'),
+        decider=decider,
+        ring=ring,
+        executor=sink,
+        gate=gate,
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(max_turns=1, platform="macos", refocus_target=target, refocus_answered_in=answered_in),
+        printer=lambda msg: None,
+        front_app=front,
+    )
+    brain.table = parse_table(payload(FIELD))
+    brain.task = "Search for Jev"
+    return brain, sink
+
+
+def test_a_seeded_target_is_refocused_for_the_first_keyboard_line():
+    front = FakeFront(front=TERMINAL)
+    brain, sink = seeded_brain(front, TARGET, TERMINAL)
+    dispatch(brain, 'type "hello"')
+    assert front.activated == [TARGET]
+    assert sink.sent == [('type "hello"', False)]
+
+
+def test_a_seed_with_no_target_refuses_a_keyboard_line():
+    front = FakeFront(front=TERMINAL)
+    brain, sink = seeded_brain(front, None, TERMINAL)
+    dispatch(brain, 'type "hello"')
+    assert sink.sent == []  # no target known: refused, as the brief requires
+
+
+def test_a_seed_with_no_target_lets_an_approved_click_set_one():
+    front = FakeFront(front=OTHER)  # the click lands in another app, in front
+    brain, sink = seeded_brain(front, None, TERMINAL)
+    dispatch(brain, "click 100 100")
+    dispatch(brain, 'type "hello"')
+    assert sink.sent[-1] == ('type "hello"', False)
+
+
+def test_no_seed_means_no_refocus_state():
+    front = FakeFront(front=TERMINAL)
+    brain, sink = seeded_brain(front, None, None)
+    dispatch(brain, 'type "hello"')
+    assert front.activated == [] and sink.sent == [('type "hello"', False)]

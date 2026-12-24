@@ -985,9 +985,22 @@ async def _run_async(args, cfg: Config) -> int:
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
-    from .act.focus import keys_stay_in_the_terminal, make_front_app
+    from .act.focus import keys_stay_in_the_terminal, make_front_app, wait_for_target
 
     front_app = make_front_app() if live else None
+    # Audit F-01: on Windows, after a typed (not --yes-live) confirmation,
+    # the user switches to the target app and the run records it as the
+    # refocus target, so the first keyboard line has somewhere to go back
+    # to. No app came forward: no target, and keyboard lines stay refused
+    # until one is known (mouse still works; an approved click may set it).
+    seed_target = seed_answered = None
+    if live and sys.platform == "win32" and not args.yes_live and front_app is not None:
+        seed_answered = front_app.front_pid()
+        if seed_answered is not None:
+            out("switch to the target app now; waiting for it to come to the front (30s)")
+            seed_target = await asyncio.to_thread(wait_for_target, front_app, seed_answered)
+            if seed_target is None:
+                out("no target app came to the front; keyboard lines stay refused until a target is known")
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1015,6 +1028,8 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            refocus_target=seed_target,
+            refocus_answered_in=seed_answered,
         ),
     )
 

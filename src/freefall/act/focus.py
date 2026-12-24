@@ -11,15 +11,19 @@ from macOS 14 and may be declined for a process that is not an app with a
 main run loop (the CLI), so when the target is not read back in front the
 app is opened by its bundle id (`/usr/bin/open -b`) and read back again.
 
-macOS only. The frontmost app is read from LaunchServices (`lsappinfo`),
-which is always current: NSWorkspace's frontmostApplication is refreshed on
-the main run loop, which the CLI does not run, so it can be stale. Other
-platforms have no reader (`make_front_app` returns None): no target is
-recorded and keyboard lines go to whichever app has focus, as before.
+The frontmost app is read from LaunchServices (`lsappinfo`) on macOS,
+which is always current: NSWorkspace's frontmostApplication is refreshed
+on the main run loop, which the CLI does not run, so it can be stale. On
+Windows it is read from user32 (`WindowsFrontApp`): the foreground
+window's process, brought forward with SetForegroundWindow on the
+process's top visible window and always read back. If the reader cannot
+be built (`make_front_app` returns None), no target is recorded and
+keyboard lines go to whichever app has focus, as before.
 """
 
 from __future__ import annotations
 
+import ctypes
 import re
 import subprocess
 import sys
@@ -113,6 +117,175 @@ class MacFrontApp:
         return done.returncode == 0
 
 
+# user32 window commands: the next window in the z-order, and a window's owner.
+GW_HWNDNEXT = 2
+GW_OWNER = 4
+# kernel32: enough to read a process's image path, never to change it.
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+# The app host that runs many store apps in one process: there the pid does
+# not name the app, the window does.
+FRAME_HOST_EXE = "applicationframehost.exe"
+# How long the CLI waits, after the typed live confirmation, for the user to
+# bring the target app to the front (the brain records it as the target).
+TARGET_WAIT_S = 30.0
+TARGET_POLL_S = 0.25
+
+
+class WindowsFrontApp:
+    """The frontmost app on Windows, through user32.
+
+    The app in front is the foreground window's process; its stable id is
+    the pid, and its name and bundle id come from the process image path
+    (QueryFullProcessImageNameW). ApplicationFrameHost.exe hosts many apps
+    in one process, so there the window is the identity: each of its
+    windows gets its own negative id for the session, and its name is the
+    window's title. Activation is SetForegroundWindow on the process's top
+    visible window; `bring_to_front` always reads the front app back, and
+    Windows may decline the call for a background process — no synthetic
+    key presses and no AttachThreadInput are used to force it. When it is
+    declined the brain asks the user to click the target app's window
+    instead (`USER_BRING_WAIT_S`). There is no by-pid relaunch, so
+    `open_app` always fails.
+    """
+
+    USER_BRING_WAIT_S = 10.0
+
+    def __init__(self, user32=None, kernel32=None):
+        if user32 is None:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if kernel32 is None:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._user32 = user32
+        self._kernel32 = kernel32
+        self._paths: dict[int, str | None] = {}
+        self._frame_ids: dict[int, int] = {}
+        self._frame_hwnds: dict[int, int] = {}
+        self._frame_pids: dict[int, int] = {}
+
+    def _pid_of(self, hwnd: int) -> int:
+        pid = ctypes.c_ulong(0)
+        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+
+    def _exe_path(self, pid: int) -> str | None:
+        if pid in self._paths:
+            return self._paths[pid]
+        path = None
+        try:
+            handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if handle:
+                try:
+                    buf = ctypes.create_unicode_buffer(1024)
+                    size = ctypes.c_ulong(1024)
+                    if self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        path = buf.value or None
+                finally:
+                    self._kernel32.CloseHandle(handle)
+        except Exception:
+            path = None
+        self._paths[pid] = path
+        return path
+
+    @staticmethod
+    def _file_name(path: str) -> str:
+        return path.replace("/", "\\").rsplit("\\", 1)[-1]
+
+    def _is_frame_host(self, pid: int) -> bool:
+        path = self._exe_path(pid)
+        return path is not None and self._file_name(path).lower() == FRAME_HOST_EXE
+
+    def _frame_id(self, hwnd: int, pid: int) -> int:
+        if hwnd not in self._frame_ids:
+            fid = -(len(self._frame_ids) + 1)
+            self._frame_ids[hwnd] = fid
+            self._frame_hwnds[fid] = hwnd
+            self._frame_pids[fid] = pid
+        return self._frame_ids[hwnd]
+
+    def _real_pid(self, pid: int) -> int | None:
+        return self._frame_pids.get(pid) if pid < 0 else pid
+
+    def front_pid(self) -> int | None:
+        try:
+            hwnd = self._user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            pid = self._pid_of(hwnd)
+        except Exception:
+            return None
+        if not pid:
+            return None
+        if self._is_frame_host(pid):
+            return self._frame_id(hwnd, pid)
+        return pid
+
+    def _top_window(self, pid: int) -> int | None:
+        """The process's topmost visible unowned window (its frame window
+        for a frame-host id), None when it has none."""
+        if pid < 0:
+            return self._frame_hwnds.get(pid)
+        try:
+            hwnd = self._user32.GetTopWindow(0)
+            while hwnd:
+                if (
+                    self._pid_of(hwnd) == pid
+                    and self._user32.IsWindowVisible(hwnd)
+                    and not self._user32.GetWindow(hwnd, GW_OWNER)
+                ):
+                    return hwnd
+                hwnd = self._user32.GetWindow(hwnd, GW_HWNDNEXT)
+        except Exception:
+            return None
+        return None
+
+    def activate(self, pid: int) -> bool:
+        hwnd = self._top_window(pid)
+        if not hwnd:
+            return False
+        try:
+            return bool(self._user32.SetForegroundWindow(hwnd))
+        except Exception:
+            return False
+
+    def open_app(self, pid: int) -> bool:
+        return False
+
+    def bundle_id(self, pid: int) -> str | None:
+        """The process image path: the stable app id on Windows."""
+        real = self._real_pid(pid)
+        return self._exe_path(real) if real else None
+
+    def app_name(self, pid: int) -> str | None:
+        if pid < 0:
+            title = self._window_title(self._frame_hwnds.get(pid))
+            if title:
+                return title
+        real = self._real_pid(pid)
+        path = self._exe_path(real) if real else None
+        if not path:
+            return None
+        name = self._file_name(path)
+        if name.lower().endswith(".exe"):
+            name = name[:-4]
+        name = "".join(ch for ch in name if ch.isprintable())[:60].strip()
+        return name or None
+
+    def _window_title(self, hwnd: int | None) -> str | None:
+        if not hwnd:
+            return None
+        try:
+            n = self._user32.GetWindowTextLengthW(hwnd)
+            if not n:
+                return None
+            buf = ctypes.create_unicode_buffer(n + 1)
+            if not self._user32.GetWindowTextW(hwnd, buf, n + 1):
+                return None
+        except Exception:
+            return None
+        name = "".join(ch for ch in buf.value if ch.isprintable())[:60].strip()
+        return name or None
+
+
 def bring_to_front(
     front: FrontApp,
     pid: int,
@@ -141,13 +314,43 @@ def bring_to_front(
     return None
 
 
+def wait_for_target(
+    front: FrontApp,
+    answered_in: int,
+    timeout_s: float = TARGET_WAIT_S,
+    poll_s: float = TARGET_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int | None:
+    """After the typed live confirmation on Windows: wait until an app other
+    than `answered_in` (the terminal the user just answered in) is in front,
+    and return it as the run's target. None when the wait runs out: no
+    target is known, keyboard lines stay refused until one is (an approved
+    click may still set it, as after a prompt)."""
+    front_pid = None
+    for i in range(max(1, round(timeout_s / poll_s))):
+        if i:
+            sleep(poll_s)
+        front_pid = front.front_pid()
+        if front_pid is not None and front_pid != answered_in:
+            return front_pid
+    return None
+
+
 def keys_stay_in_the_terminal(live: bool, front_app: FrontApp | None) -> bool:
     """Must the CLI stop sending keys once a terminal confirmation was
-    answered? A live Windows run has no front-app reader, so the target cannot
-    be brought back and the approved keys would be typed into the terminal,
-    where the shell may run them (audit F-01, 2026-12-24)."""
+    answered? Only when a live Windows run has no front-app reader (it could
+    not be built), so the target cannot be brought back and the approved keys
+    would be typed into the terminal, where the shell may run them (audit
+    F-01, 2026-12-24). With the reader, the brain's refocus decides instead."""
     return live and sys.platform == "win32" and front_app is None
 
 
 def make_front_app() -> FrontApp | None:
-    return MacFrontApp() if sys.platform == "darwin" else None
+    if sys.platform == "darwin":
+        return MacFrontApp()
+    if sys.platform == "win32":
+        try:
+            return WindowsFrontApp()
+        except Exception:
+            return None
+    return None

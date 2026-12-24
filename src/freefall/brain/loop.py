@@ -119,6 +119,10 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+# While the brain waits for the user to bring the target app forward itself
+# (Windows, when SetForegroundWindow was declined): how often to re-read the
+# front app. The wait's length is the reader's USER_BRING_WAIT_S.
+USER_BRING_POLL_S = 0.25
 # Turns in a row whose every line was refused before a run stops as stuck
 # (public #1226): a refused line never reaches the client, so the screen
 # cannot change and more turns only repeat the refusal.
@@ -282,6 +286,15 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # A refocus target recorded before the run starts (the CLI's Windows
+    # switch-to-the-target wait after the typed live confirmation, audit
+    # F-01): refocus_target is the app the user brought to the front,
+    # refocus_answered_in the app in front when they answered (the
+    # terminal). The first keyboard line is refocused as if a prompt had
+    # just been answered; a None target leaves keyboard lines refused
+    # until a target is known (an approved click may set one).
+    refocus_target: int | None = None
+    refocus_answered_in: int | None = None
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -668,6 +681,13 @@ class Brain:
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
+        if self.cfg.refocus_target is not None or self.cfg.refocus_answered_in is not None:
+            # Seeded by the CLI (BrainConfig): a target recorded before the
+            # run, so the first keyboard line refocuses like one after a
+            # prompt (audit F-01).
+            self._refocus_target = self.cfg.refocus_target
+            self._answered_in = self.cfg.refocus_answered_in
+            self._refocus_due = True
         self.print = printer or Printer(clock)
         self.cursor = cursor
         self.ax_chain = ax_chain
@@ -1529,11 +1549,34 @@ class Brain:
         elif front != target and front != answered_in:
             return self._refuse_keys(cmd, "other_app_in_front")
         how = await asyncio.to_thread(bring_to_front, self.front_app, target)
+        if not how:
+            how = await self._wait_for_user_bring(cmd, target)
         self._log("refocus", line=cmd.verb, result="ok" if how else "not_in_front", via=how)
         if not how:
-            return self._refuse_keys(cmd, None)
+            return None if self._stopping() else self._refuse_keys(cmd, None)
         self._refocus_due = False
         self._send_to = target
+        return None
+
+    async def _wait_for_user_bring(self, cmd: Command, target: int) -> str | None:
+        """The target could not be brought forward by the reader (Windows
+        declines SetForegroundWindow for a background process): print that
+        the user should click the target app's window and wait for them to
+        bring it forward, up to the reader's USER_BRING_WAIT_S. Readers
+        without one (macOS) never wait. Stopping ends the wait at once; the
+        line is then skipped by the stop check, not refused."""
+        wait_s = getattr(self.front_app, "USER_BRING_WAIT_S", 0.0) if self.front_app is not None else 0.0
+        if not wait_s:
+            return None
+        self.print("  click the target app's window to bring it forward")
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if self._stopping():
+                return None
+            await asyncio.sleep(USER_BRING_POLL_S)
+            if await asyncio.to_thread(self.front_app.front_pid) == target:
+                self._log("refocus", line=cmd.verb, result="user_brought_forward")
+                return "user"
         return None
 
     async def _still_in_front(self, cmd: Command) -> str | None:
