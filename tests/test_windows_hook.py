@@ -135,6 +135,39 @@ def test_the_watchdog_reinstalls_then_triggers_the_kill_switch(monkeypatch):
     assert ks.stopped and "input hooks stopped" in (ks.reason or "")
 
 
+def test_the_watchdog_triggers_the_kill_switch_when_the_reinstall_fails(monkeypatch):
+    """Audit A2-2: the reinstall itself can fail — run_hook then only sets
+    monitor.error and returns. The watchdog used to see the error and quit,
+    leaving the run going with Esc x2 dead; a failed reinstall now stops
+    the run, with the install failure as the reason."""
+    from freefall.act import interrupt, interrupt_win
+    from freefall.safety.killswitch import KillSwitch
+
+    ks = KillSwitch()
+    mon = interrupt.UserInputMonitor(ks)
+    mon._ready.set()  # the monitor had started fine; its hooks later went silent
+    ticks = iter(range(1, 10**6))  # input keeps reaching the desktop
+
+    def failing_run_hook(m):
+        m.error = "could not install keyboard hook (fake)"
+        m._ready.set()
+
+    monkeypatch.setattr(interrupt_win, "last_input_tick", lambda *a: next(ticks))
+    monkeypatch.setattr(interrupt_win, "stop_hook", lambda m: None)
+    monkeypatch.setattr(interrupt_win, "run_hook", failing_run_hook)
+    monkeypatch.setattr(interrupt, "WATCHDOG_POLL_S", 0.01)
+    reinstall = mon._reinstall_hooks
+
+    def reinstall_and_wait():
+        reinstall()
+        mon._thread.join(timeout=2.0)  # the failed install has landed before the watchdog looks again
+
+    mon._reinstall_hooks = reinstall_and_wait
+    mon._run_watchdog()
+    assert mon.hook_reinstalls == 1
+    assert ks.stopped and "could not install keyboard hook" in (ks.reason or "")
+
+
 def test_hooks_install_and_stop_cleanly():
     from freefall.act.interrupt import UserInputMonitor
     from freefall.safety.killswitch import KillSwitch

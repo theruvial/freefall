@@ -158,14 +158,23 @@ class UserInputMonitor:
         """Windows only (audit F-32): Windows can drop a low-level hook
         without telling the app. While input still reaches the desktop
         (GetLastInputInfo) but the hooks see none of it, reinstall the hooks
-        once; if they stay silent, trigger the kill switch and say why —
+        once; if they stay silent, or the reinstall itself fails, trigger
+        the kill switch and say why —
         Esc x2 and the pause on user input would otherwise be dead while a
         live run goes on."""
         from .interrupt_win import HookSilence, last_input_tick
 
         silence = HookSilence()
         while not self._watchdog_stop.wait(WATCHDOG_POLL_S):
-            if self.error or self.killswitch.stopped:
+            if self.killswitch.stopped:
+                return
+            if self.error:
+                # The hook thread is gone — a reinstall that could not
+                # install the hooks again lands here (run_hook only sets
+                # the error). Esc x2 and the pause on user input are dead
+                # while the run goes on, so stop it, with that reason
+                # (audit A2-2).
+                self.killswitch.trigger(self.error)
                 return
             action = silence.sample(last_input_tick(), self.hooks_seen)
             if action == "reinstall":
