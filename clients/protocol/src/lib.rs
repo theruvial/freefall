@@ -346,6 +346,25 @@ pub struct SessionCreated {
     /// the brain holds no token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<String>,
+    /// Where each job sends data, as the brain reports it (F-14).
+    /// Absent from older brains; a missing key means the brain could not
+    /// tell; null means the job sends nothing off this computer; a
+    /// string is the effective host[:port] actually in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_hosts: Option<JobHosts>,
+}
+
+/// The hosts `session.created` reports for the brain's jobs (F-14): each
+/// is absent when the brain could not tell, null when the job sends
+/// nothing off this computer, or the host[:port] actually in use.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct JobHosts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_check: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_to_text: Option<Option<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -8,12 +8,15 @@
 //! talk turned off and speech-to-text on this computer send nothing; a
 //! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
 //! is named only when its address is not loopback, except an Ollama cloud
-//! model, which is always named. Unlike the app, a vendor this list does not
-//! know is named by its own id rather than left out.
+//! model, which is always named. The address the brain reports in
+//! `job_hosts` (F-14) wins over this shell's environment; a self-hosted
+//! server nobody reports is named as not reported, never as local.
+//! Unlike the app, a vendor this list does not know is named by its own
+//! id rather than left out.
 
 use std::net::IpAddr;
 
-use crate::protocol::SessionCreated;
+use crate::protocol::{JobHosts, SessionCreated};
 
 /// Specs that send nothing anywhere, including the speech models the brain
 /// runs itself (audio/local_speech.py).
@@ -102,9 +105,17 @@ fn is_loopback(host: &str) -> bool {
 }
 
 /// Who `spec` sends data to; None when it stays on this computer.
-/// `base_url`: a self-hosted vendor's address as the brain reads it (None:
-/// not known here).
-pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+/// `base_url`: a self-hosted vendor's address from this shell's
+/// environment (None: not known here). `reported`: what the brain
+/// reported for this job in `job_hosts` (F-14) — None: not reported (an
+/// older brain, or the brain could not tell); Some(None): the job sends
+/// nothing off this computer; Some(Some(host)): the host[:port]
+/// actually in use. A report wins over the environment.
+pub fn recipient(
+    spec: &str,
+    base_url: &dyn Fn(&str) -> Option<String>,
+    reported: Option<Option<&str>>,
+) -> Option<String> {
     let spec = spec.trim();
     if spec.is_empty() {
         return None;
@@ -116,13 +127,33 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
         return None;
     }
     if vendor == "structured" {
-        return recipient(rest, base_url); // structured:<provider spec>
+        return recipient(rest, base_url, reported); // structured:<provider spec>
     }
+    // The host the brain reported, when it names one off this computer:
+    // shown with the service's name, so it is part of what the user
+    // agrees to (a changed host asks again).
+    let reported_host = match reported {
+        Some(Some(h)) => {
+            let h = h.trim();
+            (!h.is_empty() && !is_loopback(host(h))).then_some(h)
+        }
+        _ => None,
+    };
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
-        return Some("OpenRouter".into());
+        return Some(match reported_host {
+            Some(h) => format!("OpenRouter at {h}"),
+            None => "OpenRouter".into(),
+        });
     }
-    if vendor == "ollama" && ollama_cloud(rest) {
-        let server = base_url(&vendor).unwrap_or_default();
+    if (vendor == "ollama" || vendor == "openai-compatible") && ollama_cloud(rest) {
+        // An Ollama cloud model sends to Ollama's servers through the
+        // daemon on this computer, whichever front door the spec used
+        // (the Ollama API or its OpenAI-compatible endpoint).
+        let server = match reported {
+            Some(Some(h)) => h.trim().to_string(),
+            Some(None) => String::new(),
+            None => base_url(&vendor).unwrap_or_default(),
+        };
         let server = host(server.trim());
         return Some(if server.is_empty() || is_loopback(server) {
             "Ollama cloud".into()
@@ -130,22 +161,42 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
             format!("Ollama cloud through the Ollama server at {server}")
         });
     }
+    if reported == Some(None) {
+        return None; // the brain reports this job sends nothing off this computer
+    }
     if let Some(label) = self_hosted(&vendor) {
-        return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
-            Some(url) if is_loopback(host(url.trim())) => None,
-            Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
-            // Ollama, LM Studio, vLLM and Nemotron default to this computer.
-            None if vendor != "openai-compatible" => None,
-            None => Some(format!("the {label} server set in the brain's config")),
+        return match reported {
+            Some(Some(h)) => {
+                let h = h.trim();
+                if h.is_empty() || is_loopback(host(h)) {
+                    None
+                } else {
+                    Some(format!("the {label} server at {h}"))
+                }
+            }
+            Some(None) => None,
+            None => match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
+                Some(url) if is_loopback(host(url.trim())) => None,
+                Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
+                // No report and no address in this shell: the server is
+                // wherever the brain's config puts it, so it is named as
+                // not reported, never as local (F-14).
+                None => Some(format!("the {label} server (address not reported by the brain)")),
+            },
         };
     }
-    let Some(company) = company(&vendor) else {
-        return Some(vendor); // unknown here: say what the brain said
+    let name = match company(&vendor) {
+        Some(company) => match model_company(rest) {
+            Some(routed) if routed != company => format!("{company} ({routed} model)"),
+            _ => company.to_string(),
+        },
+        // Unknown here: say what the brain said.
+        None => vendor,
     };
-    match model_company(rest) {
-        Some(routed) if routed != company => Some(format!("{company} ({routed} model)")),
-        _ => Some(company.into()),
-    }
+    Some(match reported_host {
+        Some(h) => format!("{name} at {h}"),
+        None => name,
+    })
 }
 
 /// The brain itself, when `brain_url` is not on this computer: the screen
@@ -178,6 +229,15 @@ fn recipients_with_jobs(
     } else {
         created.stt.as_deref().map(Some)
     };
+    let hosts: Option<&JobHosts> = created.job_hosts.as_ref();
+    let job_host = |key: &str| -> Option<Option<&str>> {
+        let h = hosts?;
+        match key {
+            "planner" => h.planner.as_ref().map(|v| v.as_deref()),
+            "safety check" => h.safety_check.as_ref().map(|v| v.as_deref()),
+            _ => h.speech_to_text.as_ref().map(|v| v.as_deref()),
+        }
+    };
     let jobs = [
         ("planner", created.provider.as_deref().map(Some)),
         ("safety check", created.decider.as_deref().map(Some)),
@@ -185,9 +245,10 @@ fn recipients_with_jobs(
     ];
     let mut to: Vec<(String, Vec<&'static str>)> = Vec::new();
     for (job, spec) in jobs {
+        let reported = job_host(job);
         let name = match spec {
             None => "an unknown service".to_string(),
-            Some(spec) => match spec.and_then(|s| recipient(s, base_url)) {
+            Some(spec) => match spec.and_then(|s| recipient(s, base_url, reported)) {
                 Some(name) => name,
                 None => continue,
             },
@@ -240,6 +301,7 @@ mod tests {
             stt: Some(stt.into()),
             voice_local: Some(voice_local),
             owner_proof: None,
+            job_hosts: None,
         }
     }
 
@@ -267,7 +329,13 @@ mod tests {
             false,
         );
         assert_eq!(recipients(&c, &none), ["Anthropic", "OpenAI"]);
-        let local = created("ollama:qwen2.5vl:7b", "local", "off", false);
+        // A brain that reports the planner's job as local: nothing named.
+        let mut local = created("ollama:qwen2.5vl:7b", "local", "off", false);
+        local.job_hosts = Some(JobHosts {
+            planner: Some(None),
+            safety_check: Some(None),
+            speech_to_text: Some(None),
+        });
         assert!(recipients(&local, &none).is_empty());
     }
 
@@ -276,17 +344,31 @@ mod tests {
         let mut old = created("ollama:qwen2.5vl:7b", "local", "", false);
         old.stt = None;
         old.voice_local = None;
+        // F-14: the older brain does not report the planner's server
+        // either, so it is named as not reported, never as local.
         assert_eq!(
             line(&old, &none),
-            "hosted services the brain sends screen, text or audio to: an unknown service (speech-to-text)"
+            "hosted services the brain sends screen, text or audio to: \
+             the Ollama server (address not reported by the brain) (planner); \
+             an unknown service (speech-to-text)"
         );
         old.voice_local = Some(true);
-        assert!(line(&old, &none).starts_with("hosted services: none"));
+        assert_eq!(
+            line(&old, &none),
+            "hosted services the brain sends screen, text or audio to: \
+             the Ollama server (address not reported by the brain) (planner)"
+        );
     }
 
     #[test]
     fn offline_jobs_and_local_voice_are_not_named() {
-        let c = created("ollama:qwen2.5vl:7b", "local", "openai:gpt-4o-mini-transcribe", true);
+        // The planner's job is reported local by the brain (F-14).
+        let mut c = created("ollama:qwen2.5vl:7b", "local", "openai:gpt-4o-mini-transcribe", true);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(None),
+            safety_check: Some(None),
+            speech_to_text: Some(None),
+        });
         assert_eq!(
             line(&c, &none),
             "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
@@ -300,22 +382,22 @@ mod tests {
 
     #[test]
     fn specs_name_their_company_like_the_app() {
-        assert_eq!(recipient("openai:gpt-6-luna", &none).as_deref(), Some("OpenAI"));
+        assert_eq!(recipient("openai:gpt-6-luna", &none, None).as_deref(), Some("OpenAI"));
         assert_eq!(
-            recipient("structured:openrouter:google/gemini-2.5-flash", &none).as_deref(),
+            recipient("structured:openrouter:google/gemini-2.5-flash", &none, None).as_deref(),
             Some("OpenRouter (Google model)")
         );
         assert_eq!(
-            recipient("jev:openrouter:typesafe/jev-1.14", &none).as_deref(),
+            recipient("jev:openrouter:typesafe/jev-1.14", &none, None).as_deref(),
             Some("OpenRouter")
         );
-        assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
-        assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
-        assert_eq!(recipient("whisper-local", &none), None);
+        assert_eq!(recipient("jev", &none, None).as_deref(), Some("TypeSafe"));
+        assert_eq!(recipient("groq:whisper-large-v3", &none, None).as_deref(), Some("Groq"));
+        assert_eq!(recipient("whisper-local", &none, None), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
-            assert_eq!(recipient(local, &none), None, "{local}");
+            assert_eq!(recipient(local, &none, None), None, "{local}");
         }
-        assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));
+        assert_eq!(recipient("someco:model", &none, None).as_deref(), Some("someco"));
     }
 
     #[test]
@@ -328,10 +410,10 @@ mod tests {
             "ollama:glm-4.6:cloud",
             "structured:ollama:Qwen3:235B-Cloud",
         ] {
-            assert_eq!(recipient(spec, &none).as_deref(), Some("Ollama cloud"), "{spec}");
-            assert_eq!(recipient(spec, &here).as_deref(), Some("Ollama cloud"), "{spec}");
+            assert_eq!(recipient(spec, &none, None).as_deref(), Some("Ollama cloud"), "{spec}");
+            assert_eq!(recipient(spec, &here, None).as_deref(), Some("Ollama cloud"), "{spec}");
             assert_eq!(
-                recipient(spec, &away).as_deref(),
+                recipient(spec, &away, None).as_deref(),
                 Some("Ollama cloud through the Ollama server at gpu.example"),
                 "{spec}"
             );
@@ -343,25 +425,30 @@ mod tests {
             "ollama:my-cloud",
             "vllm:x:cloud",
         ] {
-            assert_eq!(recipient(spec, &here), None, "{spec}");
+            assert_eq!(recipient(spec, &here, None), None, "{spec}");
         }
     }
 
     #[test]
-    fn self_hosted_servers_are_named_only_off_this_computer() {
+    fn self_hosted_servers_are_named_by_their_address_or_its_absence() {
         let lan = |_: &str| Some("http://gpu-box.lan:8000/v1".to_string());
         let lo = |_: &str| Some("http://127.0.0.1:11434".to_string());
         let v6 = |_: &str| Some("http://[::1]:8000/v1".to_string());
-        assert_eq!(recipient("nemotron", &none), None);
-        assert_eq!(recipient("ollama:qwen2.5vl:7b", &lo), None);
-        assert_eq!(recipient("vllm:x", &v6), None);
+        assert_eq!(recipient("ollama:qwen2.5vl:7b", &lo, None), None);
+        assert_eq!(recipient("vllm:x", &v6, None), None);
         assert_eq!(
-            recipient("nemotron", &lan).as_deref(),
+            recipient("nemotron", &lan, None).as_deref(),
             Some("the Nemotron server at gpu-box.lan")
         );
+        // Not reported by the brain and not in this shell's environment:
+        // named as not reported, never as local (F-14).
         assert_eq!(
-            recipient("openai-compatible:x", &none).as_deref(),
-            Some("the OpenAI-compatible server set in the brain's config")
+            recipient("nemotron", &none, None).as_deref(),
+            Some("the Nemotron server (address not reported by the brain)")
+        );
+        assert_eq!(
+            recipient("openai-compatible:x", &none, None).as_deref(),
+            Some("the OpenAI-compatible server (address not reported by the brain)")
         );
     }
 
@@ -374,5 +461,71 @@ mod tests {
         assert_eq!(brain_recipient("ws://127.0.0.1:8765/v1/session"), None);
         assert_eq!(brain_recipient("ws://[::1]:8765/v1/session"), None);
         assert_eq!(brain_recipient("ws://localhost:8765/v1/session"), None);
+    }
+
+    #[test]
+    fn brain_reported_hosts_are_named_and_local_reports_stay_local() {
+        let mut c = created("ollama:qwen2.5vl:7b", "local", "off", false);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(Some("gpu-box.lan:11434".into())),
+            safety_check: Some(None),
+            speech_to_text: Some(None),
+        });
+        // The reported host wins: this shell's environment says nothing.
+        assert_eq!(recipients(&c, &none), ["the Ollama server at gpu-box.lan:11434"]);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(None),
+            safety_check: Some(None),
+            speech_to_text: Some(None),
+        });
+        assert!(recipients(&c, &none).is_empty(), "reported local is local");
+    }
+
+    #[test]
+    fn a_reported_company_host_is_part_of_the_name() {
+        let mut c = created("openai:gpt-6-luna", "local", "off", false);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(Some("proxy.example:8443".into())),
+            ..Default::default()
+        });
+        assert_eq!(recipients(&c, &none), ["OpenAI at proxy.example:8443"]);
+    }
+
+    #[test]
+    fn an_unreported_self_hosted_server_is_never_called_local() {
+        // An older brain (no job_hosts) and no address in this shell.
+        let c = created("ollama:qwen2.5vl:7b", "local", "off", false);
+        assert_eq!(
+            recipients(&c, &none),
+            ["the Ollama server (address not reported by the brain)"]
+        );
+        // The environment still speaks when it knows the address.
+        let lan = |_: &str| Some("http://gpu-box.lan:11434/v1".to_string());
+        assert_eq!(recipients(&c, &lan), ["the Ollama server at gpu-box.lan"]);
+    }
+
+    #[test]
+    fn a_reported_loopback_server_is_local_and_a_cloud_tag_still_names_ollama_cloud() {
+        let mut c = created("ollama:gpt-oss:120b-cloud", "local", "off", false);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(Some("127.0.0.1:11434".into())),
+            ..Default::default()
+        });
+        assert_eq!(recipients(&c, &none), ["Ollama cloud"]);
+        c.job_hosts = Some(JobHosts {
+            planner: Some(Some("gpu.example:11434".into())),
+            ..Default::default()
+        });
+        assert_eq!(
+            recipients(&c, &none),
+            ["Ollama cloud through the Ollama server at gpu.example"]
+        );
+        // A plain model through a reported loopback server stays local.
+        let mut plain = created("ollama:qwen2.5vl:7b", "local", "off", false);
+        plain.job_hosts = Some(JobHosts {
+            planner: Some(Some("127.0.0.1:11434".into())),
+            ..Default::default()
+        });
+        assert!(recipients(&plain, &none).is_empty());
     }
 }
