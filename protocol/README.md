@@ -57,6 +57,11 @@ on one side and not here fails the tests.
   brain (`client.state.frontmost_app` is the target's name or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
+- `session.created.job_hosts` says where the brain's planner, safety check and
+  speech-to-text send data: a `host[:port]` string (the base URL in use), `null`
+  when the job stays on this computer, and a missing key when the brain cannot
+  tell — a client names that "address not reported by the brain", never local.
+  No `job_hosts` at all means a brain from before the field.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..config import Config, _is_loopback, split_spec
+from ..config import WRAPPING_VENDORS, Config, _is_loopback, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
@@ -54,6 +54,12 @@ def _ollama_cloud(model: str) -> bool:
     return bool(colon) and "/" not in tag and (tag == "cloud" or tag.endswith("-cloud"))
 
 
+# Vendors whose server may be Ollama itself: its own API, or a loopback
+# OpenAI-compatible server, which is often Ollama's /v1 endpoint. A cloud
+# tag is forwarded to Ollama's servers through either (audit F-14).
+OLLAMA_FRONTED = frozenset({"ollama", "openai-compatible"})
+
+
 def is_local(kind: str, spec: str, cfg: Config) -> bool:
     """True when `spec` keeps everything on this computer."""
     vendor, rest = split_spec(spec)
@@ -62,10 +68,14 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
             return True
         if vendor == "structured":  # structured:<provider spec>
             return bool(rest) and is_local("provider", rest, cfg)
-        return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
+        return (
+            vendor in SELF_HOSTED
+            and not (vendor in OLLAMA_FRONTED and _ollama_cloud(rest))
+            and _loopback_server(cfg, vendor)
+        )
     if vendor in OFFLINE_PROVIDERS:
         return True
-    if vendor == "ollama" and _ollama_cloud(rest):
+    if vendor in OLLAMA_FRONTED and _ollama_cloud(rest):
         return False
     return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
 
@@ -183,3 +193,50 @@ def check(kind: str, spec: object, cfg: Config) -> str:
         f"{kind} {spec!r} is not allowed: a caller can choose only {', '.join(repr(a) for a in allowed)}"
         f" (add others to {setting} in your config) or one that stays on this computer"
     )
+
+
+_UNKNOWN = object()  # the brain cannot name this job's address
+
+
+def _job_host(kind: str, spec: str, cfg: Config) -> str | None | object:
+    """Where one job sends data: None when it sends nothing off this
+    computer, the host[:port] of the base URL actually in use (environment,
+    config file or vendor default; no scheme, path or credentials), or
+    _UNKNOWN when the brain cannot tell — a vendor with no base URL, like
+    the ChatGPT plan's local CLI."""
+    local = stt_is_local(spec, cfg) if kind == "stt" else is_local(kind, spec, cfg)
+    if local:
+        return None
+    vendor, rest = split_spec(spec)
+    while vendor in WRAPPING_VENDORS and ":" in rest:  # structured:<spec>, jev:<spec>
+        vendor, rest = split_spec(rest)
+    url = cfg.base_url_unchecked(vendor)
+    if not url:
+        return _UNKNOWN
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return _UNKNOWN
+    if not host:
+        return _UNKNOWN
+    return f"{host}:{port}" if port else host
+
+
+def job_hosts(cfg: Config) -> dict[str, str | None]:
+    """session.created's `job_hosts` (protocol/): where the planner, the
+    safety check and speech-to-text send data, so a client can name every
+    recipient in its consent step — including for a brain it did not start,
+    whose config file it cannot read (audit C-10). A job whose address the
+    brain cannot tell is left out; the client then says the address was not
+    reported, never that the job is local."""
+    out: dict[str, str | None] = {}
+    for key, kind, spec in (
+        ("planner", "provider", cfg.provider),
+        ("safety_check", "decider", cfg.decider),
+        ("speech_to_text", "stt", cfg.stt),
+    ):
+        host = _job_host(kind, spec, cfg)
+        if host is not _UNKNOWN:
+            out[key] = host  # type: ignore[assignment]
+    return out

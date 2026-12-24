@@ -168,6 +168,33 @@ def test_session_created_reports_speech_to_text():
     assert not list(Draft202012Validator(spec).iter_errors(ev)), ev
 
 
+def test_session_created_reports_job_hosts():
+    """The brain reports where each job sends data (audit C-10 / F-14): a
+    host for a hosted job, null for one that stays on this computer."""
+    from jsonschema import Draft202012Validator
+
+    from freefall.server.session import Session
+
+    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text())
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, msg):
+            self.sent.append(json.loads(msg))
+
+    async def created():
+        ws = WS()
+        cfg = Config(provider="openai:gpt-5", decider="local", stt="off")
+        await Session(cfg, ws=ws).create({"mode": "dry-run", "modes": ["dry-run"]})
+        return next(e for e in ws.sent if e["type"] == "session.created")
+
+    ev = asyncio.run(created())
+    assert ev["data"]["job_hosts"] == {"planner": "api.openai.com", "safety_check": None, "speech_to_text": None}
+    assert not list(Draft202012Validator(spec).iter_errors(ev)), ev
+
+
 def test_missing_key_points_the_apps_brain_at_settings(monkeypatch):
     monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
     by_hand = str(MissingKey("anthropic", "ANTHROPIC_API_KEY"))

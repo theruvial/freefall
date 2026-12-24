@@ -169,6 +169,62 @@ def test_other_self_hosted_models_stay_local(spec):
     assert egress.is_local("provider", spec, _cfg())
 
 
+def test_a_cloud_tag_on_an_openai_compatible_server_is_not_local():
+    """A loopback OpenAI-compatible server is often Ollama itself, which
+    forwards cloud tags to Ollama's servers (audit F-11, extended by the
+    F-14 brief). A plain model on the same server stays local."""
+    cfg = _cfg()
+    assert not egress.is_local("provider", "openai-compatible:gpt-oss:120b-cloud", cfg)
+    assert not egress.is_local("provider", "openai-compatible:glm-4.6:cloud", cfg)
+    assert egress.is_local("provider", "openai-compatible:qwen3:8b", cfg)
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("provider", "openai-compatible:gpt-oss:120b-cloud", cfg)
+    assert egress.check("provider", "openai-compatible:qwen3:8b", cfg)
+
+
+def test_job_hosts_name_the_addresses_in_use():
+    cfg = _cfg(provider="openai:gpt-5", decider="openai:gpt-6-luna", stt="openai:gpt-4o-mini-transcribe")
+    assert egress.job_hosts(cfg) == {
+        "planner": "api.openai.com",
+        "safety_check": "api.openai.com",
+        "speech_to_text": "api.openai.com",
+    }
+
+
+def test_job_hosts_local_jobs_are_null():
+    cfg = _cfg(provider="ollama:llama3", decider="local", stt="off")
+    assert egress.job_hosts(cfg) == {"planner": None, "safety_check": None, "speech_to_text": None}
+
+
+def test_job_hosts_use_the_configured_address_not_the_default():
+    cfg = _cfg(provider="ollama:llama3", decider="structured:ollama:llama3", stt="fake:x")
+    cfg.base_urls["ollama"] = "https://gpu-box.example:8443/v1"
+    hosts = egress.job_hosts(cfg)
+    assert hosts["planner"] == "gpu-box.example:8443"
+    assert hosts["safety_check"] == "gpu-box.example:8443"  # the wrapped spec is unwrapped
+    assert hosts["speech_to_text"] is None
+
+
+def test_job_hosts_ollama_cloud_goes_through_the_local_server():
+    # The base URL in use is the local daemon; naming Ollama cloud is the
+    # client's job, from the model tag (the F-14 contract).
+    cfg = _cfg(provider="ollama:gpt-oss:120b-cloud", decider="local", stt="off")
+    assert egress.job_hosts(cfg)["planner"] == "localhost:11434"
+
+
+def test_job_hosts_openai_compatible_cloud_tag_is_not_local():
+    cfg = _cfg(provider="openai-compatible:gpt-oss:120b-cloud", decider="local", stt="off")
+    assert egress.job_hosts(cfg)["planner"] == "localhost:8000"
+
+
+def test_job_hosts_an_address_the_brain_cannot_tell_is_left_out():
+    cfg = _cfg(provider="chatgpt:gpt-5", decider="local", stt="off")
+    hosts = egress.job_hosts(cfg)
+    assert "planner" not in hosts  # the Codex CLI's address is not the brain's to report
+    assert hosts["safety_check"] is None
+    assert hosts["speech_to_text"] is None
+
+
 def test_keep_unnamed_local_clears_an_unnamed_hosted_grounder():
     """The default grounder is hosted (Gemini): a brain that keeps unnamed
     jobs on this computer must not send Live frames to it either (audit

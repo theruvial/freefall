@@ -380,11 +380,12 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
+        "job_hosts": {"type": "object", "additionalProperties": false, "description": "Where the brain's jobs send data, so a client can name every recipient in its consent step, also for a brain it did not start. Per job (planner, safety_check, speech_to_text): a string is the host[:port] of the base URL in use, without scheme, path or credentials; null means the job sends nothing off this computer (offline, or a loopback server and not an Ollama cloud model); a missing key means the brain cannot tell, and a self-hosted service must then be named as address not reported, never as local. No job_hosts at all: a brain from before this field.", "properties": {"planner": {"type": ["string", "null"]}, "safety_check": {"type": ["string", "null"]}, "speech_to_text": {"type": ["string", "null"]}}},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}
       },
-      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false}]
+      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "stt": "off", "voice_local": false, "job_hosts": {"planner": null, "safety_check": null, "speech_to_text": null}}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",

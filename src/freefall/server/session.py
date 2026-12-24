@@ -523,6 +523,11 @@ class Session:
             # The app names every company these send data to in its disclosure,
             # including for a brain it did not start (public #1250).
             stt=self.cfg.stt,
+            # Where each job actually sends data (host of the base URL in
+            # use, or null when it stays on this computer): the app cannot
+            # read this brain's config file, so the brain reports it
+            # (audit C-10, F-14).
+            job_hosts=egress.job_hosts(self.cfg),
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
