@@ -11,6 +11,7 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
@@ -111,6 +112,24 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
+def _http_transport_security():
+    """DNS-rebinding settings for the HTTP server: loopback hosts, plus any
+    the operator names in FREEFALL_MCP_ALLOWED_HOSTS (comma-separated, e.g. a
+    Tailscale Serve name), so the server stays reachable through a local
+    reverse proxy without dropping the rebinding checks."""
+    hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    for extra in os.environ.get("FREEFALL_MCP_ALLOWED_HOSTS", "").split(","):
+        extra = extra.strip()
+        if extra and extra not in hosts:
+            hosts.append(extra)
+    origins = [f"http://{h}" for h in hosts] + [f"https://{h}" for h in hosts]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    )
+
+
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     bridge = bridge or Bridge()
 
@@ -124,12 +143,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     # Resolve the SDK lifespan forward reference before settings validation.
     Settings.model_rebuild()
     server = LocalHTTP if http else FastMCP
+    extra = {"transport_security": _http_transport_security()} if http else {}
     m = server(
         "freefall",
         host=host,
         port=port,
         stateless_http=http,
         lifespan=None if http else lifespan,
+        **extra,
     )
 
     @m.tool()
