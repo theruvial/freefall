@@ -68,6 +68,79 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
 
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwTime", wintypes.DWORD),
+    ]
+
+
+def last_input_tick(user32=None) -> int | None:
+    """The tick count (ms since boot) of the most recent input event on the
+    desktop, from GetLastInputInfo. It advances on any input, real or
+    injected, whether or not the hooks saw it — the gap between the two is
+    what `HookSilence` reads. None when it cannot be read."""
+    if user32 is None:
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+        except Exception:
+            return None
+    info = LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    try:
+        if not user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+    except Exception:
+        return None
+    return int(info.dwTime)
+
+
+class HookSilence:
+    """Whether the low-level hooks have gone silent while input still
+    arrives (audit F-32). Windows removes a low-level hook whose callback
+    runs long and does not tell the app; after that, Esc-Esc and the pause
+    on user input stop working while a live run goes on.
+
+    Feed one sample per watchdog window: the last-input tick and how many
+    events the hooks have seen so far. Input that reaches the desktop but
+    not the hooks for two windows in a row earns one reinstall; two more
+    silent windows after it mean the kill switch. A standing tick (the user
+    is idle) is never silence, and input the hooks saw — including
+    Freefall's own injected input, which passes through the hooks like any
+    other — clears the count."""
+
+    def __init__(self, windows: int = 2):
+        self.windows = windows
+        self._tick: int | None = None
+        self._seen: int | None = None
+        self._silent = 0
+        self._reinstalled = False
+        self._dead = False
+
+    def sample(self, tick: int | None, hooks_seen: int) -> str | None:
+        """None (nothing to do), "reinstall" or "kill"."""
+        if tick is None or self._dead:
+            return None
+        if self._tick is None:
+            self._tick, self._seen = tick, hooks_seen
+            return None
+        advanced = tick != self._tick
+        saw = hooks_seen != self._seen
+        self._tick, self._seen = tick, hooks_seen
+        if not advanced or saw:
+            self._silent = 0
+            return None
+        self._silent += 1
+        if self._silent < self.windows:
+            return None
+        self._silent = 0
+        if not self._reinstalled:
+            self._reinstalled = True
+            return "reinstall"
+        self._dead = True
+        return "kill"
+
+
 def key_event(wparam: int, info: KBDLLHOOKSTRUCT) -> tuple[str, int, bool] | None:
     """(kind, virtual-key code, tagged) for key-down events, else None."""
     if wparam not in (WM_KEYDOWN, WM_SYSKEYDOWN):
@@ -120,6 +193,10 @@ def run_hook(monitor) -> None:
 
     def keyboard_proc(n_code, wparam, lparam):
         if n_code >= 0:
+            # Every event the hook is shown counts as a sighting, tagged
+            # (our own injected input) or not: the watchdog (F-32) reads
+            # the gap between this count and the desktop's last-input tick.
+            monitor.hooks_seen = getattr(monitor, "hooks_seen", 0) + 1
             try:
                 parsed = key_event(int(wparam), KBDLLHOOKSTRUCT.from_address(int(lparam)))
                 if parsed:
@@ -131,6 +208,7 @@ def run_hook(monitor) -> None:
 
     def mouse_proc(n_code, wparam, lparam):
         if n_code >= 0:
+            monitor.hooks_seen = getattr(monitor, "hooks_seen", 0) + 1
             try:
                 parsed = mouse_event(int(wparam), MSLLHOOKSTRUCT.from_address(int(lparam)))
                 if parsed:

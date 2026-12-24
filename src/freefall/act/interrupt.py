@@ -18,6 +18,15 @@ from .quartz import OUR_TAG
 
 ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
 
+# How often the Windows hook watchdog samples (audit F-32): two silent
+# samples in a row reinstall the hooks, so a dropped hook is noticed within
+# about four samples.
+WATCHDOG_POLL_S = 5.0
+HOOK_SILENCE_REASON = (
+    "the Windows input hooks stopped reporting input and reinstalling them did not bring them back, "
+    "so Esc x2 and the pause on user input cannot be trusted"
+)
+
 
 class UserInputMonitor:
     def __init__(
@@ -32,10 +41,17 @@ class UserInputMonitor:
         self.on_kill = on_kill
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
+        # Every event the Windows hooks are shown, our own injected input
+        # included; the hook watchdog (F-32) compares it with the desktop's
+        # last-input tick.
+        self.hooks_seen = 0
+        self.hook_reinstalls = 0
         self.error: str | None = None
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread: threading.Thread | None = None
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -130,9 +146,45 @@ class UserInputMonitor:
         self._thread.start()
         if not self._ready.wait(2.0):
             self.error = "input monitor startup timed out"
+        if sys.platform == "win32" and self.error is None:
+            self._watchdog_stop.clear()
+            self._watchdog_thread = threading.Thread(
+                target=self._run_watchdog, name="freefall-input-watchdog", daemon=True
+            )
+            self._watchdog_thread.start()
         return self
 
+    def _run_watchdog(self) -> None:
+        """Windows only (audit F-32): Windows can drop a low-level hook
+        without telling the app. While input still reaches the desktop
+        (GetLastInputInfo) but the hooks see none of it, reinstall the hooks
+        once; if they stay silent, trigger the kill switch and say why —
+        Esc x2 and the pause on user input would otherwise be dead while a
+        live run goes on."""
+        from .interrupt_win import HookSilence, last_input_tick
+
+        silence = HookSilence()
+        while not self._watchdog_stop.wait(WATCHDOG_POLL_S):
+            if self.error or self.killswitch.stopped:
+                return
+            action = silence.sample(last_input_tick(), self.hooks_seen)
+            if action == "reinstall":
+                self._reinstall_hooks()
+            elif action == "kill":
+                self.error = self.error or HOOK_SILENCE_REASON
+                self.killswitch.trigger(HOOK_SILENCE_REASON)
+                return
+
+    def _reinstall_hooks(self) -> None:
+        from .interrupt_win import stop_hook
+
+        stop_hook(self)
+        self.hook_reinstalls += 1
+        self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
+        self._thread.start()
+
     def stop(self) -> None:
+        self._watchdog_stop.set()
         if sys.platform == "win32":
             from .interrupt_win import stop_hook
 

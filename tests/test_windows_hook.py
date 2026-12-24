@@ -56,6 +56,85 @@ def test_esc_keycode_is_windows_vk_escape():
     assert ks.stopped
 
 
+def test_last_input_tick_reads_the_tick_and_none_when_it_cannot():
+    import ctypes
+
+    from freefall.act import interrupt_win as I
+
+    class FakeUser32:
+        def __init__(self, tick, ok=True):
+            self.tick, self.ok = tick, ok
+
+        def GetLastInputInfo(self, ref):
+            info = ctypes.cast(ref, ctypes.POINTER(I.LASTINPUTINFO)).contents
+            assert info.cbSize == ctypes.sizeof(I.LASTINPUTINFO)
+            info.dwTime = self.tick
+            return self.ok
+
+    assert I.last_input_tick(FakeUser32(424242)) == 424242
+    assert I.last_input_tick(FakeUser32(1, ok=False)) is None
+
+
+def test_hook_silence_reinstalls_once_then_kills():
+    from freefall.act.interrupt_win import HookSilence
+
+    s = HookSilence()
+    assert s.sample(100, 0) is None  # baseline
+    assert s.sample(200, 0) is None  # one silent window
+    assert s.sample(300, 0) == "reinstall"  # two in a row
+    assert s.sample(400, 0) is None  # one more silent window
+    assert s.sample(500, 0) == "kill"  # still silent after the reinstall
+    assert s.sample(600, 0) is None  # and it stays decided
+
+
+def test_hook_silence_never_fires_when_idle_or_when_the_hooks_see_input():
+    from freefall.act.interrupt_win import HookSilence
+
+    s = HookSilence()
+    assert s.sample(100, 0) is None
+    for tick in (100, 100, 100):  # idle: the tick stands still
+        assert s.sample(tick, 0) is None
+    assert s.sample(200, 3) is None  # input arrived and the hooks saw it
+    assert s.sample(300, 3) is None  # one silent window
+    assert s.sample(400, 9) is None  # the hooks saw input again: count cleared
+    assert s.sample(500, 9) is None
+    assert s.sample(600, 9) == "reinstall"  # two silent windows, and no kill before a reinstall
+
+
+def test_hook_silence_ignores_an_unreadable_tick():
+    from freefall.act.interrupt_win import HookSilence
+
+    s = HookSilence()
+    assert s.sample(None, 0) is None
+    assert s.sample(100, 0) is None
+    assert s.sample(None, 0) is None
+    assert s.sample(200, 0) is None
+
+
+def test_the_watchdog_reinstalls_then_triggers_the_kill_switch(monkeypatch):
+    from freefall.act import interrupt, interrupt_win
+    from freefall.safety.killswitch import KillSwitch
+
+    ks = KillSwitch()
+    mon = interrupt.UserInputMonitor(ks)
+    ticks = iter([100, 200, 300, 400, 500])
+    calls = []
+
+    def fake_tick(*a):
+        calls.append(1)
+        if len(calls) > 30:  # a broken watchdog must not hang this test
+            mon._watchdog_stop.set()
+        return next(ticks, 900)
+
+    monkeypatch.setattr(interrupt_win, "last_input_tick", fake_tick)
+    monkeypatch.setattr(interrupt, "WATCHDOG_POLL_S", 0.01)
+    reinstalled = []
+    mon._reinstall_hooks = lambda: reinstalled.append(True)
+    mon._run_watchdog()
+    assert reinstalled == [True]
+    assert ks.stopped and "input hooks stopped" in (ks.reason or "")
+
+
 def test_hooks_install_and_stop_cleanly():
     from freefall.act.interrupt import UserInputMonitor
     from freefall.safety.killswitch import KillSwitch
