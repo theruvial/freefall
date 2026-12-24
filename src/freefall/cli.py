@@ -1297,6 +1297,11 @@ def cmd_run(args) -> int:
             if answer.strip() != "live":
                 print("aborted")
                 return 2
+    if args.live and sys.platform == "win32":
+        # Audit F-05: Windows --live has no element table, so what a click
+        # lands on cannot be checked. One plain notice at the start; when
+        # clicks ask stays exactly as it is.
+        print("note: Windows --live has no element table, so clicks cannot be checked against what they land on")
     from .safety.acting import AgentActing
 
     try:

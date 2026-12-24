@@ -375,6 +375,35 @@ def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
     assert "requires the Esc" in capsys.readouterr().out
 
 
+def test_a_windows_live_run_prints_the_no_element_table_notice(monkeypatch, capsys):
+    """Audit F-05, as narrowed by Thea: one plain notice at the start of a
+    Windows --live run that clicks cannot be checked against what they land
+    on. No new click prompts: when clicks ask is unchanged."""
+    from freefall import cli
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+
+    async def run(args, cfg):
+        return 0
+
+    monkeypatch.setattr(cli, "_run_async", run)
+    assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--text", "hi"]) == 0
+    assert "no element table, so clicks cannot be checked against what they land on" in capsys.readouterr().out
+
+
+def test_a_macos_live_run_prints_no_windows_notice(monkeypatch, capsys):
+    from freefall import cli
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="darwin"))
+
+    async def run(args, cfg):
+        return 0
+
+    monkeypatch.setattr(cli, "_run_async", run)
+    assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--text", "hi"]) == 0
+    assert "no element table" not in capsys.readouterr().out
+
+
 # ------------------------------------------------------------ F-22: Delete
 @pytest.mark.parametrize("line", ["press forwarddelete", "press del", "press delete", "hold forwarddelete"])
 def test_forwarddelete_asks_on_windows_when_no_text_field_has_focus(monkeypatch, line):
