@@ -648,6 +648,51 @@ WIN_COMMAND_WORD = re.compile(
     re.I,
 )
 WIN_SHELL_WORD = re.compile(r"cmd|comspec|powershell|pwsh", re.I)
+# More Windows forms, in their own pattern so the mirrored patterns above
+# keep the exact strings the Rust gate compiles (clients/brain/gate/src/
+# pypatterns.rs mirrors WINDOWS_DENY_TEXT and WINDOWS_DENY_COMMAND; this
+# one is Python-only until it is ported, and clients/brain/gate/tests/
+# pending_rust.json is the record for that). Audit F-20: a download piped
+# into cmd; the destructive commands after cmd's do, else and if exist /
+# if not exist; the .NET [IO.File] and [IO.Directory] Delete calls;
+# certutil, bitsadmin, mshta, regsvr32 and msiexec fetching from a URL;
+# net user and net localgroup /add; schtasks /create; and reg add into a
+# Run key.
+_WIN_DESTRUCTIVE = (
+    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|"
+    r"remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|"
+    r"remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)"
+    r"(?:\.exe)?(?=[\s/;\"']|$)"
+    r"|(?:invoke-expression|iex)\s*+\("
+    r"|\[scriptblock\]::create\s*+\("
+    r"|format(?:\.com|\.exe)?\s+(?:[a-z]:|/)"
+    r"|sc(?:\.exe)?\s+delete\b"
+    r"|reg(?:\.exe)?\s+(?:delete|import|restore)\b"
+    r"|vssadmin(?:\.exe)?\s+delete\b"
+    r"|wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b"
+)
+_WIN_CMD_PATH = r"""@?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?"""
+_WIN_FETCH_OR_ADMIN = (
+    r"certutil(?:\.exe)?\b[^;&|\r\n]*?(?:-urlcache\b|https?://)"
+    r"|bitsadmin(?:\.exe)?\b[^;&|\r\n]*?/transfer\b[^;&|\r\n]*?https?://"
+    r"|mshta(?:\.exe)?\b[^;&|\r\n]*?https?://"
+    r"|regsvr32(?:\.exe)?\b[^;&|\r\n]*?/i:\s*['\"]?https?://"
+    r"|msiexec(?:\.exe)?\b[^;&|\r\n]*?/(?:i|package)\b\s++['\"]?https?://"
+    r"|net(?:\.exe)?\s++(?:user|localgroup)\b[^;&|\r\n]*?/add\b"
+    r"|schtasks(?:\.exe)?\b[^;&|\r\n]*?/create\b"
+    r"|reg(?:\.exe)?\s++add\b[^;&|\r\n]*?currentversion\\run(?:once)?\b"
+)
+WINDOWS_DENY_EXTRA = re.compile(
+    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
+    rf"""{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE}|{_WIN_FETCH_OR_ADMIN})
+        |\b(?:do|else)\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})
+        |\bif\s++(?:not\s++)?exist\b[^;&|\r\n]{{0,256}}?\s{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})
+        |\[(?:system\.)?io\.(?:file|directory)\]::delete\s*+\(
+        |\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b
+         (?:(?!\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b)[^\r\n])*?
+         {_PIPE}\s*+(?:[^\s|;&()<>]*[\\/])?cmd(?:\.exe)?\b)""",
+    re.I | re.X,
+)
 # A cmd variable, %name% or %name:~0,0%, and with delayed expansion !name!.
 _WIN_VARS = (r"%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%", r"![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!")
 _WIN_SPLIT_VAR = re.compile("|".join(rf"(?<=[A-Za-z]){v}|{v}(?=[A-Za-z])" for v in _WIN_VARS))
@@ -731,6 +776,8 @@ def windows_deny(text: str) -> bool:
     if _windows_search(WINDOWS_DENY_TEXT, text) or (
         _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text)
     ):
+        return True
+    if _windows_search(WINDOWS_DENY_EXTRA, text):
         return True
     # A caret reading equal to the text, or to the text without ^ escapes,
     # was read above (_windows_search); it is not read again.
