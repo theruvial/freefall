@@ -7,8 +7,9 @@
 //! Same rule as the app (`Disclosure.recipient`): offline checks, push to
 //! talk turned off and speech-to-text on this computer send nothing; a
 //! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
-//! is named only when its address is not loopback. Unlike the app, a vendor
-//! this list does not know is named by its own id rather than left out.
+//! is named only when its address is not loopback, except an Ollama cloud
+//! model, which is always named. Unlike the app, a vendor this list does not
+//! know is named by its own id rather than left out.
 
 use std::net::IpAddr;
 
@@ -76,6 +77,15 @@ fn self_hosted(vendor: &str) -> Option<&'static str> {
     })
 }
 
+/// An Ollama model tagged "cloud" or "...-cloud" runs on Ollama's servers,
+/// whatever address the Ollama server has (`_ollama_cloud` in the brain).
+fn ollama_cloud(model: &str) -> bool {
+    model.rsplit_once(':').is_some_and(|(_, tag)| {
+        let tag = tag.to_ascii_lowercase();
+        !tag.contains('/') && (tag == "cloud" || tag.ends_with("-cloud"))
+    })
+}
+
 /// The host of `url`, without scheme, credentials, port or IPv6 brackets.
 fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -110,6 +120,15 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     }
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
+    }
+    if vendor == "ollama" && ollama_cloud(rest) {
+        let server = base_url(&vendor).unwrap_or_default();
+        let server = host(server.trim());
+        return Some(if server.is_empty() || is_loopback(server) {
+            "Ollama cloud".into()
+        } else {
+            format!("Ollama cloud through the Ollama server at {server}")
+        });
     }
     if let Some(label) = self_hosted(&vendor) {
         return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
@@ -297,6 +316,35 @@ mod tests {
             assert_eq!(recipient(local, &none), None, "{local}");
         }
         assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));
+    }
+
+    #[test]
+    fn an_ollama_cloud_model_is_named_even_on_this_computer() {
+        let here = |_: &str| Some("http://127.0.0.1:11434/v1".to_string());
+        let away = |_: &str| Some("http://gpu.example:11434/v1".to_string());
+        let none = |_: &str| None;
+        for spec in [
+            "ollama:gpt-oss:120b-cloud",
+            "ollama:glm-4.6:cloud",
+            "structured:ollama:Qwen3:235B-Cloud",
+        ] {
+            assert_eq!(recipient(spec, &none).as_deref(), Some("Ollama cloud"), "{spec}");
+            assert_eq!(recipient(spec, &here).as_deref(), Some("Ollama cloud"), "{spec}");
+            assert_eq!(
+                recipient(spec, &away).as_deref(),
+                Some("Ollama cloud through the Ollama server at gpu.example"),
+                "{spec}"
+            );
+        }
+        for spec in [
+            "ollama",
+            "ollama:llama3:8b",
+            "ollama:cloud",
+            "ollama:my-cloud",
+            "vllm:x:cloud",
+        ] {
+            assert_eq!(recipient(spec, &here), None, "{spec}");
+        }
     }
 
     #[test]

@@ -153,3 +153,17 @@ def test_a_caller_cannot_pick_the_test_decider(spec):
 @pytest.mark.parametrize("cfg", [{"decider": "fake"}, {"allowed_deciders": ["fake"]}, {"allowed_deciders": ["*"]}])
 def test_the_test_decider_is_accepted_when_the_user_configured_it(cfg):
     assert egress.check("decider", "fake", _cfg(**cfg)) == "fake"
+
+
+@pytest.mark.parametrize("spec", ["ollama:gpt-oss:120b-cloud", "ollama:glm-4.6:cloud", "ollama:Qwen3:235B-Cloud"])
+def test_an_ollama_cloud_model_is_not_local_even_on_a_loopback_server(spec):
+    """The local Ollama server forwards it to Ollama's cloud (audit F-11)."""
+    assert not egress.is_local("provider", spec, _cfg())
+    assert not egress.is_local("decider", f"structured:{spec}", _cfg())
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("provider", spec, _cfg())
+
+
+@pytest.mark.parametrize("spec", ["ollama", "ollama:llama3:8b", "ollama:cloud", "ollama:my-cloud", "vllm:x:cloud"])
+def test_other_self_hosted_models_stay_local(spec):
+    assert egress.is_local("provider", spec, _cfg())

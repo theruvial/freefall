@@ -47,6 +47,13 @@ def _loopback_server(cfg: Config, vendor: str) -> bool:
     return _is_loopback(urlsplit(url).hostname)
 
 
+def _ollama_cloud(model: str) -> bool:
+    """An Ollama model tagged "cloud" or "...-cloud" runs on Ollama's servers:
+    the local server forwards the screen there (audit F-11, 2026-12-24)."""
+    _, colon, tag = model.strip().lower().rpartition(":")
+    return bool(colon) and "/" not in tag and (tag == "cloud" or tag.endswith("-cloud"))
+
+
 def is_local(kind: str, spec: str, cfg: Config) -> bool:
     """True when `spec` keeps everything on this computer."""
     vendor, rest = split_spec(spec)
@@ -58,6 +65,8 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
         return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
     if vendor in OFFLINE_PROVIDERS:
         return True
+    if vendor == "ollama" and _ollama_cloud(rest):
+        return False
     return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
 
 
