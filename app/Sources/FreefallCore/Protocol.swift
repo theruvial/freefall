@@ -477,6 +477,61 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (brain -> client)
 
+/// Where a brain's jobs send data, as the brain reports it in
+/// `session.created` (the F-14 contract): for each job a host[:port] string
+/// (the effective address in use, no scheme, path or credentials), or null
+/// when the job sends nothing off this computer (offline, or a loopback
+/// server that is not an Ollama cloud model). A missing key means the brain
+/// does not say for that job; no `job_hosts` at all (older brains) means it
+/// reports nothing. Each value is a double optional on purpose: sent-null
+/// and not-sent must not read the same.
+public struct JobHosts: Codable, Equatable, Sendable {
+    /// The three jobs `session.created` reports hosts for.
+    public enum Job: String, Sendable {
+        case planner
+        case safetyCheck = "safety_check"
+        case speechToText = "speech_to_text"
+    }
+
+    public var planner: String?? = nil
+    public var safety_check: String?? = nil
+    public var speech_to_text: String?? = nil
+
+    public init(planner: String?? = nil, safety_check: String?? = nil, speech_to_text: String?? = nil) {
+        self.planner = planner
+        self.safety_check = safety_check
+        self.speech_to_text = speech_to_text
+    }
+
+    /// One job's reported host: outer nil = not reported, inner nil =
+    /// reported as staying on this computer, string = the host it sends to.
+    public func value(_ job: Job) -> String?? {
+        switch job {
+        case .planner: return planner
+        case .safetyCheck: return safety_check
+        case .speechToText: return speech_to_text
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case planner, safety_check, speech_to_text }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // decodeIfPresent alone cannot tell a sent null from a missing key
+        // for a double optional, so presence is checked first.
+        planner = try c.contains(.planner) ? .some(c.decodeIfPresent(String.self, forKey: .planner)) : nil
+        safety_check = try c.contains(.safety_check) ? .some(c.decodeIfPresent(String.self, forKey: .safety_check)) : nil
+        speech_to_text = try c.contains(.speech_to_text) ? .some(c.decodeIfPresent(String.self, forKey: .speech_to_text)) : nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let planner { try c.encode(planner, forKey: .planner) }
+        if let safety_check { try c.encode(safety_check, forKey: .safety_check) }
+        if let speech_to_text { try c.encode(speech_to_text, forKey: .speech_to_text) }
+    }
+}
+
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
@@ -490,6 +545,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+    /// Where the brain's jobs send data (the F-14 contract). Absent from
+    /// older brains.
+    public var job_hosts: JobHosts? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

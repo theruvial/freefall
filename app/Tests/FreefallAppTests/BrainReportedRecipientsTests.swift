@@ -76,6 +76,29 @@ struct BrainReportedRecipientsTests {
         #expect(state.pendingText.isEmpty)  // sent
     }
 
+    /// Audit F-40: a brain that reports (job_hosts) that its planner sends
+    /// to a remote Ollama server is named with that server and asked about —
+    /// the app's own settings alone would have called it local.
+    @Test func aBrainReportingARemoteOllamaHostAsks() {
+        let (state, _, disclosed) = connected(SessionCreated(
+            session: "s-hosts", provider: "ollama:qwen2.5vl:7b", decider: "local",
+            stt: "off", voice_local: false,
+            job_hosts: JobHosts(planner: .some(.some("gpu-box.lan:11434")))))
+        #expect(state.recipients(includeLive: false) == ["the Ollama server at gpu-box.lan"])
+        #expect(state.session == nil && disclosed() == 1)
+    }
+
+    /// A brain that reports its jobs as staying on this computer connects:
+    /// the report, not the address in any config, decides.
+    @Test func aBrainReportingItsJobsStayHereConnects() {
+        let (state, s, disclosed) = connected(SessionCreated(
+            session: "s-here", provider: "ollama:qwen2.5vl:7b", decider: "local",
+            stt: "off", voice_local: false,
+            job_hosts: JobHosts(planner: .some(nil), safety_check: .some(nil), speech_to_text: .some(nil))))
+        #expect(state.recipients(includeLive: false).isEmpty)
+        #expect(state.status == .connected && state.session === s && disclosed() == 0)
+    }
+
     @Test func anOlderBrainWithoutSpeechToTextNamesItAsUnknown() {
         let (state, _, disclosed) = connected(SessionCreated(session: "s-old", provider: "ollama:qwen2.5vl:7b", decider: "local"))
         #expect(state.recipients(includeLive: false) == ["an unknown speech-to-text service"])

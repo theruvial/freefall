@@ -568,6 +568,10 @@ final class AppState: ObservableObject {
     /// Mac). A brain the app did not start can use other companies than the
     /// settings say, so the disclosure names these too (public #1250).
     @Published var brainReportsSpecs: [String] = []
+    /// Where the connected brain reported each of those jobs sends data
+    /// (`session.created.job_hosts`, the F-14 contract), in the same order
+    /// as `brainReportsSpecs`. Empty for a brain that reports no hosts.
+    @Published var brainReportsHosts: [Disclosure.ReportedHost] = []
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
@@ -592,6 +596,7 @@ final class AppState: ObservableObject {
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
+                              brainHosts: brainReportsHosts,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
@@ -963,7 +968,9 @@ final class AppState: ObservableObject {
             let reportsJobs = created.provider != nil || created.decider != nil
             let stt = created.voice_local == true
                 ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
-            self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
+            let jobs: [(spec: String?, job: JobHosts.Job)] = [(created.provider, .planner), (created.decider, .safetyCheck), (stt, .speechToText)]
+            self.brainReportsSpecs = jobs.compactMap { $0.spec }
+            self.brainReportsHosts = jobs.compactMap { $0.spec == nil ? nil : Disclosure.reportedHost(jobHosts: created.job_hosts, job: $0.job) }
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
             // or a safety checker set outside the config file the app reads):

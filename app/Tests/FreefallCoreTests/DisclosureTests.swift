@@ -370,4 +370,88 @@ import Testing
         #expect(Disclosure.notesRecipient(provider: "Local", model: "glm-4.6:cloud", localBaseURL: nil) == "Ollama cloud")
         #expect(Disclosure.notesRecipient(provider: "Local", model: "qwen2.5vl:7b", localBaseURL: nil) == nil)
     }
+
+    /// Audit F-40: the brain's TOML parser also accepts an inline table
+    /// (`base_urls = { ollama = "…" }`); the app's reader must not miss it
+    /// and call a remote server local.
+    @Test func inlineBaseURLsTableIsRead() {
+        let inline = "base_urls = { ollama = \"http://gpu-box.example.net:11434/v1\" }\n"
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: inline) == "http://gpu-box.example.net:11434/v1")
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: Disclosure.ollamaBaseURL(env: [:], configText: inline))
+            == ["the Ollama server at gpu-box.example.net"])
+        // Single quotes, several entries, a comma inside a quoted value.
+        let mixed = "base_urls = { ollama = \"http://h1:11434/v1,x\", lmstudio = 'http://h2/v1' }\n"
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: mixed) == "http://h1:11434/v1,x")
+        #expect(Disclosure.baseURL(vendor: "lmstudio", env: [:], configText: mixed) == "http://h2/v1")
+        // Another vendor's entry is not this vendor's address.
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: "base_urls = { openai = \"http://x/v1\" }\n") == nil)
+        // An inline table under another section is that section's key, not
+        // the base_urls table.
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: "[other]\nbase_urls = { ollama = \"http://x/v1\" }\n") == nil)
+        // The variable still wins over the inline table.
+        #expect(Disclosure.ollamaBaseURL(env: ["FREEFALL_OLLAMA_BASE_URL": "http://env/v1"], configText: inline) == "http://env/v1")
+    }
+
+    /// Audit F-40 (the F-14 contract): the hosts a brain reports in
+    /// `session.created.job_hosts` name self-hosted servers, win over the
+    /// address the app reads, and are part of what consent covers.
+    @Test func brainReportedHostsAreNamed() {
+        let spec = "ollama:qwen2.5vl:7b"
+        func r(_ reported: Disclosure.ReportedHost, baseURL: String? = nil) -> String? {
+            Disclosure.recipient(spec: spec, baseURL: { _ in baseURL }, reportedHost: reported)
+        }
+        // A reported host is named as reported.
+        #expect(r(.host("gpu-box.lan:11434")) == "the Ollama server at gpu-box.lan")
+        #expect(r(.host("127.0.0.1:11434")) == nil)  // loopback: on this Mac
+        // A reported null keeps the job here even when the config the app
+        // reads names a remote server; a reported host wins over it.
+        #expect(r(.local, baseURL: "http://gpu-box.lan:11434/v1") == nil)
+        #expect(r(.host("other.lan:11434"), baseURL: "http://gpu-box.lan:11434/v1") == "the Ollama server at other.lan")
+        // A job the brain does not report: the app's own reading decides
+        // when it has one; with none, the server is named as not reported,
+        // never as local.
+        #expect(r(.unknown, baseURL: "http://gpu-box.lan:11434/v1") == "the Ollama server at gpu-box.lan")
+        #expect(r(.unknown) == "the Ollama server (address not reported by the brain)")
+        // No report at all (an older brain): as before.
+        #expect(r(.notReported) == nil)
+        #expect(r(.notReported, baseURL: "http://gpu-box.lan:11434/v1") == "the Ollama server at gpu-box.lan")
+        // An Ollama cloud model is named under every report (F-11).
+        #expect(Disclosure.recipient(spec: "ollama:gpt-oss:120b-cloud", reportedHost: .local) == "Ollama cloud")
+        #expect(Disclosure.recipient(spec: "ollama:gpt-oss:120b-cloud", reportedHost: .host("gpu-box.lan:11434"))
+            == "Ollama cloud through the Ollama server at gpu-box.lan")
+        // Through recipients(): the reported host is the consent identity,
+        // so a changed host asks again.
+        let one = Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                        brainSpecs: [spec], brainHosts: [.host("gpu-box.lan:11434")])
+        #expect(one == ["the Ollama server at gpu-box.lan"])
+        var consent = Disclosure.Consent()
+        consent.accept(one)
+        let moved = Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                          brainSpecs: [spec], brainHosts: [.host("other.lan:11434")])
+        #expect(!consent.covers(moved) && consent.unaccepted(moved) == ["the Ollama server at other.lan"])
+        // reportedHost() reads the three states out of JobHosts.
+        #expect(Disclosure.reportedHost(jobHosts: nil, job: .planner) == .notReported)
+        #expect(Disclosure.reportedHost(jobHosts: JobHosts(planner: .some(nil)), job: .planner) == .local)
+        #expect(Disclosure.reportedHost(jobHosts: JobHosts(planner: .some(.some("h:1"))), job: .planner) == .host("h:1"))
+        #expect(Disclosure.reportedHost(jobHosts: JobHosts(planner: .some(nil)), job: .safetyCheck) == .unknown)
+    }
+
+    /// The wire form of job_hosts: a sent null (the job stays on this
+    /// computer) must not decode as a missing key (the brain does not say).
+    @Test func jobHostsDecodeKeepsNullApartFromMissing() throws {
+        let json = #"{"session":"s1","job_hosts":{"planner":"gpu-box.lan:11434","safety_check":null}}"#
+        let created = try JSONDecoder().decode(SessionCreated.self, from: Data(json.utf8))
+        #expect(created.job_hosts?.planner == .some(.some("gpu-box.lan:11434")))
+        #expect(created.job_hosts?.safety_check == .some(nil))
+        #expect(created.job_hosts?.speech_to_text == nil)
+        let older = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s2"}"#.utf8))
+        #expect(older.job_hosts == nil)
+        // Encoding keeps the same three states.
+        var out = SessionCreated(session: "s3")
+        out.job_hosts = JobHosts(planner: .some(nil), speech_to_text: .some(.some("h:9")))
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(out)) as? [String: Any]
+        let hosts = encoded?["job_hosts"] as? [String: Any]
+        #expect(hosts?["planner"] is NSNull && hosts?["speech_to_text"] as? String == "h:9" && hosts?["safety_check"] == nil)
+    }
 }

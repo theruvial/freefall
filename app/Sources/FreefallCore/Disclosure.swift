@@ -68,23 +68,51 @@ public enum Disclosure {
     /// planner and checker but not `stt`: named, since it may leave the Mac.
     public static let unknownSpeechSpec = "unknown-speech-to-text"
 
+    /// What the connected brain reported about where one of its jobs sends
+    /// data (`session.created.job_hosts`, the F-14 contract).
+    public enum ReportedHost: Equatable, Sendable {
+        /// No `job_hosts` at all (an older brain): the address the app
+        /// reads itself decides, as before the contract.
+        case notReported
+        /// `job_hosts` without this job: the brain does not say.
+        case unknown
+        /// Reported null: this job sends nothing off this Mac.
+        case local
+        /// The host[:port] the job sends to.
+        case host(String)
+    }
+
+    /// The report for one job of a connected brain.
+    public static func reportedHost(jobHosts: JobHosts?, job: JobHosts.Job) -> ReportedHost {
+        guard let jobHosts else { return .notReported }
+        switch jobHosts.value(job) {
+        case .none: return .unknown
+        case .some(.none): return .local
+        case .some(.some(let host)): return .host(host)
+        }
+    }
+
     /// Who a brain spec sends data to (`session.created.provider`, `decider`
     /// or `stt`): "OpenAI", "OpenRouter (Google model)", "the vLLM server at
     /// gpu-box.lan". nil when it runs on this Mac (an offline check, a speech
     /// model the brain runs, a server at a loopback address). A vendor this
     /// list does not know is named by its own id, never left out.
     /// `baseURL`: a self-hosted vendor's address as the brain reads it.
-    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
+    /// `reportedHost`: the brain's own report for this job, which wins over
+    /// `baseURL` (see `selfHostedRecipient`).
+    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil },
+                                 reportedHost: ReportedHost = .notReported) -> String? {
         guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw == unknownSpeechSpec { return "an unknown speech-to-text service" }
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if offlineSpecs.contains(vendor) { return nil }
-        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
+        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL, reportedHost: reportedHost) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
-        if vendor == "ollama", ollamaCloud(rest) { return ollamaCloudName(baseURL: baseURL(vendor)) }
-        if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
+        if let label = selfHosted[vendor] {
+            return selfHostedRecipient(vendor: vendor, label: label, model: rest, baseURL: baseURL(vendor), reportedHost: reportedHost)
+        }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
         return company
@@ -106,10 +134,13 @@ public enum Disclosure {
     /// connected brain reported (`session.created`), named with `recipient`.
     /// A brain the app did not start can use other companies than the app's
     /// settings say (a key in the shell it was started from).
+    /// `brainHosts`: the brain's host report for each of `brainSpecs`, in
+    /// the same order (`reportedHost(jobHosts:job:)`).
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
                                   decider: String? = nil,
-                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
+                                  brainSpecs: [String] = [], brainHosts: [ReportedHost]? = nil,
+                                  baseURL: (String) -> String? = { _ in nil }) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
@@ -119,7 +150,10 @@ public enum Disclosure {
         }
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
-        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        for (index, spec) in brainSpecs.enumerated() {
+            let reported = brainHosts.flatMap { index < $0.count ? $0[index] : nil } ?? .notReported
+            add(recipient(spec: spec, baseURL: baseURL, reportedHost: reported))
+        }
         return out
     }
 
@@ -129,6 +163,49 @@ public enum Disclosure {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server at \(raw)" }
         return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
+    }
+
+    /// A reported host[:port] named like a base URL's host ("the Ollama
+    /// server at gpu-box.lan"); nil for a loopback host (on this Mac).
+    static func remoteServer(hostPort: String, label: String) -> String? {
+        let host = hostOnly(hostPort)
+        guard !host.isEmpty else { return "the \(label) server at \(hostPort)" }
+        return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
+    }
+
+    /// The host of a host[:port] report: no port, no IPv6 brackets.
+    static func hostOnly(_ hostPort: String) -> String {
+        let s = hostPort.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("[") { return s.dropFirst().split(separator: "]").first.map(String.init) ?? "" }
+        return s.split(separator: ":").first.map(String.init) ?? s
+    }
+
+    /// A self-hosted vendor's recipient; nil when the job stays on this Mac.
+    /// The brain's own report (`reportedHost`) wins over the address the app
+    /// reads (`baseURL`): a reported host is named as reported (and is part
+    /// of what the user consented to, so a changed host asks again), a
+    /// reported null keeps the job here even when the config the app reads
+    /// names a remote server, and a job the brain does not report is named
+    /// as not reported when the app cannot see an address either — never as
+    /// local. An Ollama cloud model runs on Ollama's servers whatever the
+    /// report says about the server's own address (audit F-11).
+    static func selfHostedRecipient(vendor: String, label: String, model: String, baseURL: String?,
+                                    reportedHost: ReportedHost) -> String? {
+        if vendor == "ollama", ollamaCloud(model) {
+            switch reportedHost {
+            case .host(let host): return ollamaCloudName(hostPort: host)
+            case .local, .unknown: return "Ollama cloud"
+            case .notReported: return ollamaCloudName(baseURL: baseURL)
+            }
+        }
+        switch reportedHost {
+        case .host(let host): return remoteServer(hostPort: host, label: label)
+        case .local: return nil
+        case .unknown:
+            if let baseURL { return remoteServer(baseURL: baseURL, label: label) }
+            return "the \(label) server (address not reported by the brain)"
+        case .notReported: return remoteServer(baseURL: baseURL, label: label)
+        }
     }
 
     /// The company a decider (the safety check, `decider` in the brain's
@@ -172,10 +249,48 @@ public enum Disclosure {
             let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
             let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            // The inline-table form of a section (`base_urls = { ollama =
+            // "…" }`), which the brain's TOML parser accepts like the
+            // section and dotted forms (audit F-40).
+            if section.isEmpty, !wanted.isEmpty, key == wanted, value.hasPrefix("{") {
+                return inlineTableValue(table: value, key: wantedKey)
+            }
             let dotted = wanted.isEmpty ? wantedKey : "\(wanted).\(wantedKey)"
             if (section == wanted && key == wantedKey) || (section.isEmpty && key == dotted) {
                 return value.isEmpty ? nil : value
             }
+        }
+        return nil
+    }
+
+    /// One value of an inline table (`{ ollama = "http://…", lmstudio =
+    /// "…" }`): entries split on commas outside quotes, keys and values
+    /// read like the line forms in `configValue`.
+    static func inlineTableValue(table: String, key wantedKey: String) -> String? {
+        let body = table.trimmingCharacters(in: .whitespaces)
+        guard body.hasPrefix("{"), body.hasSuffix("}") else { return nil }
+        var entries: [String] = []
+        var current = ""
+        var quote: Character? = nil
+        for ch in body.dropFirst().dropLast() {
+            if let q = quote {
+                if ch == q { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "," {
+                entries.append(current)
+                current = ""
+                continue
+            }
+            current.append(ch)
+        }
+        entries.append(current)
+        for entry in entries {
+            guard let eq = entry.firstIndex(of: "=") else { continue }
+            let key = entry[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
+            let value = entry[entry.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if key == wantedKey { return value.isEmpty ? nil : value }
         }
         return nil
     }
@@ -209,6 +324,13 @@ public enum Disclosure {
     /// when that server is not on this Mac.
     static func ollamaCloudName(baseURL: String?) -> String {
         guard let server = remoteServer(baseURL: baseURL, label: "Ollama") else { return "Ollama cloud" }
+        return "Ollama cloud through \(server)"
+    }
+
+    /// An Ollama cloud model reached through a reported host[:port], named
+    /// like `ollamaCloudName(baseURL:)`.
+    static func ollamaCloudName(hostPort: String) -> String {
+        guard let server = remoteServer(hostPort: hostPort, label: "Ollama") else { return "Ollama cloud" }
         return "Ollama cloud through \(server)"
     }
 
