@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from freefall.decide.base import Question
+from freefall.decide.base import MalformedDecision, Question
 from freefall.decide.jev import JevDecider
 from freefall.decide.nemotron import NemotronDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
@@ -260,3 +260,38 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+
+_BAD_REPLIES = [b"not json", b"[]", b'{"nope": 1}', b'{"answers": 5}', b'{"answers": []}']
+
+
+class MalformedReplyTests(IsolatedAsyncioTestCase):
+    """A reply with nothing usable makes the gate ask, not fall back (audit F-28)."""
+
+    async def test_openai_decisions_and_jev_raise_malformed_decision(self):
+        for body in _BAD_REPLIES:
+            for decider in (OpenAIDecisions(api_key="test"), JevDecider(api_key="test")):
+                with self.subTest(body=body, decider=decider.name):
+                    with mock_http(lambda request, body=body: httpx.Response(200, content=body)):
+                        with self.assertRaises(MalformedDecision):
+                            await decider.decide(QUESTIONS[:1], text="hi")
+
+    async def test_structured_raises_malformed_decision(self):
+        for body in _BAD_REPLIES:
+
+            class Reply:
+                name = "reply"
+
+                async def stream(self, messages, *, images, max_tokens, reply=body.decode()):
+                    yield reply
+
+            with self.subTest(body=body):
+                with self.assertRaises(MalformedDecision):
+                    await StructuredDecider(Reply()).decide(QUESTIONS[:1], text="hi")
+
+    async def test_an_error_status_is_still_an_http_error(self):
+        for decider in (OpenAIDecisions(api_key="test"), JevDecider(api_key="test")):
+            with self.subTest(decider=decider.name):
+                with mock_http(lambda request: httpx.Response(503, content=b"busy")):
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        await decider.decide(QUESTIONS[:1], text="hi")
