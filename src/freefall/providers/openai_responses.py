@@ -96,6 +96,12 @@ class OpenAIResponses:
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return
+                    elif kind == "response.incomplete" and _cut_at_token_limit(event):
+                        # Truncated like the other adapters: the brain runs the
+                        # finished lines and holds back the cut one.
+                        self.timing.truncated = True
+                        self.timing.mark_done()
+                        return
                     elif kind in (
                         "error",
                         "response.failed",
@@ -107,6 +113,12 @@ class OpenAIResponses:
                     kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
                     raise ProviderError(f"{host} sent no stream events (reply type {kind})")
                 raise ProviderError("Responses stream ended prematurely")
+
+
+def _cut_at_token_limit(event: dict) -> bool:
+    response = event.get("response")
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    return isinstance(details, dict) and details.get("reason") == "max_output_tokens"
 
 
 def _event_reason(event: dict) -> str:

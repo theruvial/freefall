@@ -295,3 +295,29 @@ class MalformedReplyTests(IsolatedAsyncioTestCase):
                 with mock_http(lambda request: httpx.Response(503, content=b"busy")):
                     with self.assertRaises(httpx.HTTPStatusError):
                         await decider.decide(QUESTIONS[:1], text="hi")
+
+
+def _incomplete(reason):
+    events = [
+        {"type": "response.output_text.delta", "delta": "click 640 3"},
+        {"type": "response.incomplete", "response": {"incomplete_details": {"reason": reason}}},
+    ]
+    return "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+
+
+class IncompleteReplyTests(IsolatedAsyncioTestCase):
+    async def _stream(self, reason):
+        provider = OpenAIResponses(api_key="test")
+        reply = httpx.Response(200, content=_incomplete(reason))
+        with mock_http(lambda request: reply):
+            text = [chunk async for chunk in provider.stream([Message("user", "x")])]
+        return "".join(text), provider.timing
+
+    async def test_a_reply_cut_at_the_token_limit_is_truncated_not_failed(self):
+        text, timing = await self._stream("max_output_tokens")
+        self.assertEqual(text, "click 640 3")
+        self.assertTrue(timing.truncated)  # the brain then holds back the cut line
+
+    async def test_any_other_incomplete_reason_still_fails(self):
+        with self.assertRaises(ProviderError):
+            await self._stream("content_filter")
