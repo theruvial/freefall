@@ -77,6 +77,7 @@ from ..commands import (
     element_names,
     element_role,
     quote,
+    shown_line,
     visible,
 )
 from ..decide import base as q
@@ -1472,6 +1473,27 @@ def presses_return(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") == "return"
 
 
+def presses_forwarddelete(cmd: Command) -> bool:
+    """`press` or `hold` of the forward delete key, by its parsed name:
+    `del`, a Windows `delete` and `forwarddelete` all parse to it."""
+    if cmd.verb == "press":
+        return "forwarddelete" in cmd.args["keys"]
+    return cmd.verb == "hold" and cmd.args.get("key") == "forwarddelete"
+
+
+def scored_line(cmd: Command) -> str:
+    """The line as the offline risk check reads it (audit F-22): from the
+    parsed command (`shown_line`), not the model's spelling, so `press
+    del`, `press delete` on Windows and `press forwarddelete` are one
+    action; and the forward delete key is spelled as two words, so the word
+    check reads it as the delete it is. (On macOS `press delete` is
+    Backspace and reads as backspace, as `shown_line` writes it.)"""
+    line = shown_line(cmd)
+    if presses_forwarddelete(cmd):
+        line = line.replace("forwarddelete", "forward delete")
+    return line
+
+
 def return_chord(cmd: Command, held: Iterable[str] = ()) -> bool:
     """Control+M or Control+J (RETURN_CHORDS), which run a line like Return
     and so get its questions (audit F-06): a press or key hold of the combo,
@@ -2616,6 +2638,13 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
+        # The offline check reads words, so it is fed the action as parsed
+        # (`scored_line`), not as the model spelled it (audit F-22). A
+        # hosted decider keeps the line as written.
+        scored_action = f"Proposed action: {scored_line(cmd)}{target}"
+        scored_text = f"{scored_action}\n{context}".strip()
+        if isinstance(self.decider, LocalDecider):
+            action, text = scored_action, scored_text
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         answers = None
@@ -2658,7 +2687,9 @@ class SafetyGate:
         # A text-only decider cannot see a pixel target either (it scored
         # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
         decided = score if answers is not None else None
-        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        answers = await self.fallback.decide(
+            [question], text=scored_text if not what or is_focus_key(cmd) else scored_action
+        )
         backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
@@ -2762,6 +2793,13 @@ class SafetyGate:
             chord = return_chord(cmd, self.held_keys(held))  # also under a held Control
             if not floor and (chord or presses_focus(cmd)) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
+            if not floor and self.platform == "windows" and presses_forwarddelete(cmd):
+                # Plain Delete in Explorer deletes the selection (to the
+                # Recycle Bin); only in a text field does it delete a
+                # character. With no text field known to have focus it asks
+                # whatever the score (audit F-22).
+                if not any(text_field(el) for el in self._elements(cmd, targets)):
+                    floor = "forward delete with no text field in focus deletes what is selected"
             if not floor and (chord or presses_return(cmd)):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let

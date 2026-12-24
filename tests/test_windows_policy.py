@@ -13,6 +13,7 @@ from freefall.brain import prompt
 from freefall.capture import backends
 from freefall.commands import parse_line, quote
 from freefall.decide.fake import FakeDecider
+from brain_host import as_brain_host
 from freefall.safety import gate
 
 
@@ -372,3 +373,44 @@ def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("unexpected live input"))
     assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--no-tap"]) == 2
     assert "requires the Esc" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------ F-22: Delete
+@pytest.mark.parametrize("line", ["press forwarddelete", "press del", "press delete", "hold forwarddelete"])
+def test_forwarddelete_asks_on_windows_when_no_text_field_has_focus(monkeypatch, line):
+    """Audit F-22: plain Delete in Explorer deletes the selection (to the
+    Recycle Bin); only in a text field does it delete a character. With no
+    text field known to have focus, a Windows gate asks whatever the score."""
+    as_brain_host(monkeypatch, "windows")
+    g = gate.SafetyGate(FakeDecider({"risk": 0}), platform="windows")
+    v = asyncio.run(g.assess(parse_line(line)))
+    assert v.action == "confirm" and "forward delete" in v.reason, (line, v)
+
+
+def test_forwarddelete_in_a_known_text_field_does_not_ask_on_windows(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    g = gate.SafetyGate(FakeDecider({"risk": 0}), platform="windows")
+    field = {"id": 1, "role": "field", "name": "Search"}
+    v = asyncio.run(g.assess(parse_line("press forwarddelete"), targets=[field]))
+    assert v.action == "allow", v
+
+
+def test_forwarddelete_ask_is_windows_only(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    g = gate.SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    v = asyncio.run(g.assess(parse_line("press forwarddelete")))
+    assert v.action == "allow", v
+
+
+@pytest.mark.parametrize("line", ["press del", "press delete", "press forwarddelete"])
+def test_the_offline_score_reads_the_parsed_key_not_its_spelling(monkeypatch, line):
+    """Audit F-22: with the offline decider, `press delete` asked because of
+    the word while `press del` and `press forwarddelete` scored 0 in a task
+    with no risk word. The offline check now reads the parsed key, spelled
+    as the delete it is, so every spelling of the key scores the same."""
+    from freefall.decide.local import LocalDecider
+
+    as_brain_host(monkeypatch, "windows")
+    g = gate.SafetyGate(LocalDecider(), platform="windows")
+    v = asyncio.run(g.assess(parse_line(line)))
+    assert v.action == "confirm" and v.risk is not None and v.risk >= g.threshold, (line, v)
