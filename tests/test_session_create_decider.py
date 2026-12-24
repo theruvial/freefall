@@ -88,3 +88,22 @@ def test_no_decider_named_keeps_the_configured_one():
     s, ws = create(cfg)
     assert s.decider_spec == "local"
     assert created_event(ws)["data"]["decider"] == "local"
+
+
+def test_job_hosts_follow_the_decider_the_session_runs():
+    """A2-6: session.created names the session's decider, so job_hosts must
+    report that decider's address. Here the configured decider is hosted and
+    the client named a local one instead: safety_check stays local."""
+    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna", stt="off")
+    s, ws = create(cfg, decider="local")
+    assert s.decider_spec == "local"
+    assert created_event(ws)["data"]["job_hosts"]["safety_check"] is None
+
+
+def test_job_hosts_name_a_listed_hosted_decider_the_session_runs():
+    """A2-6, the other way: the configured decider is local, the session runs
+    a listed hosted one, and safety_check names its host."""
+    cfg = Config(provider="fake:demo", decider="local", stt="off", allowed_deciders=["openai:gpt-6-luna"])
+    s, ws = create(cfg, decider="openai:gpt-6-luna")
+    assert s.decider_spec == "openai:gpt-6-luna"
+    assert created_event(ws)["data"]["job_hosts"]["safety_check"] == "api.openai.com"

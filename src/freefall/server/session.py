@@ -543,7 +543,10 @@ class Session:
             # use, or null when it stays on this computer): the app cannot
             # read this brain's config file, so the brain reports it
             # (audit C-10, F-14).
-            job_hosts=egress.job_hosts(self.cfg),
+            # The safety_check host is the decider this session runs
+            # (decider_spec), which create may have just replaced: the
+            # name reported above and the address must agree (A2-6).
+            job_hosts=egress.job_hosts(replace(self.cfg, decider=self.decider_spec)),
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
