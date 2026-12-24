@@ -268,7 +268,15 @@ pub fn run_with_output(
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
+        if verified {
+            gate.check(&recipients, &mut output)?;
+        } else {
+            // A brain this launch did not start is itself a recipient,
+            // and consent for it is never kept (F-18): it asks on every
+            // run, also after an earlier yes for the same names.
+            recipients.push("a Freefall brain this launch did not start".into());
+            gate.check_unremembered(&recipients, &mut output)?;
+        }
     }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
@@ -643,23 +651,31 @@ mod tests {
         assert!(asked.borrow()[0].contains("to Anthropic"), "{:?}", asked.borrow());
         assert!(!path.exists());
 
-        // Enter: the frame and the request go out, and the yes is kept.
+        // Enter: the frame and the request go out. This brain is one the
+        // launch did not start, so it is named as a recipient itself and
+        // the yes is not kept (F-18).
         let (url, brain) = stub_brain(anthropic_brain());
         let (hooks, _) = real_hooks(&path, &[Some("\n")]);
         let mut out = Vec::new();
         run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |l| out.push(l)).unwrap();
         let got = brain.join().unwrap();
         assert!(got.frames >= 1, "{out:?}");
-        assert!(out.contains(&"consent: accepted for Anthropic".to_string()), "{out:?}");
+        assert!(
+            out.contains(
+                &"consent: accepted for Anthropic, a Freefall brain this launch did not start".to_string()
+            ),
+            "{out:?}"
+        );
+        assert!(!path.exists(), "the yes is not kept");
 
-        // The same recipients on the next run: no question.
+        // The same recipients on the next run: it asks again (F-18).
         let (url, brain) = stub_brain(anthropic_brain());
-        let (hooks, asked) = real_hooks(&path, &[]);
+        let (hooks, asked) = real_hooks(&path, &[Some("\n")]);
         run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).unwrap();
         assert!(brain.join().unwrap().frames >= 1);
-        assert!(asked.borrow().is_empty());
+        assert_eq!(asked.borrow().len(), 1, "an unverified brain asks on every run");
 
-        // A hosted safety check adds OpenAI: ask again before any frame.
+        // A hosted safety check adds OpenAI: a no stops it before any frame.
         let mut more = anthropic_brain();
         more["decider"] = "openai:gpt-6-luna".into();
         let (url, brain) = stub_brain(more);
@@ -667,7 +683,7 @@ mod tests {
         let err = run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).unwrap_err();
         assert_eq!(err, "no screen sent: you did not accept");
         assert_eq!(brain.join().unwrap().frames, 0);
-        assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
+        assert!(asked.borrow()[0].contains("OpenAI"), "{:?}", asked.borrow());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

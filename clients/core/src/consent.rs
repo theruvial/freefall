@@ -4,7 +4,9 @@
 //! per set of recipients in `~/.freefall/client-consent.json`: a run whose
 //! recipients were all accepted before goes ahead, a new one (another model,
 //! a hosted safety check) asks again. Everything staying on this computer
-//! still needs the first yes.
+//! still needs the first yes. A brain this launch did not start is never
+//! covered by a kept yes: it asks on every run, and its answer is not
+//! kept (F-18).
 //!
 //! `--fake` runs send the fixture frame, never this computer's screen, and do
 //! not ask.
@@ -81,7 +83,29 @@ impl Gate {
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went.
     pub fn check(&mut self, recipients: &[String], output: &mut dyn FnMut(String)) -> Result<(), String> {
-        let before = self.accepted();
+        self.check_inner(recipients, output, true)
+    }
+
+    /// Like `check`, for a run whose consent is never read from or kept
+    /// in the stored set (F-18: a brain this launch did not start).
+    /// Always asks — an earlier yes for the same names does not cover
+    /// this run — and the answer is not kept, not even for the run's
+    /// other recipients. `--yes` accepts for this run only.
+    pub fn check_unremembered(
+        &mut self,
+        recipients: &[String],
+        output: &mut dyn FnMut(String),
+    ) -> Result<(), String> {
+        self.check_inner(recipients, output, false)
+    }
+
+    fn check_inner(
+        &mut self,
+        recipients: &[String],
+        output: &mut dyn FnMut(String),
+        remembered: bool,
+    ) -> Result<(), String> {
+        let before = if remembered { self.accepted() } else { None };
         let new: Vec<&String> = recipients
             .iter()
             .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
@@ -129,9 +153,11 @@ impl Gate {
             }
             output(format!("consent: accepted for {whom}"));
         }
-        let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
-        self.remember(accepted)?;
+        if remembered {
+            let mut accepted = before.unwrap_or_default();
+            accepted.extend(recipients.iter().cloned());
+            self.remember(accepted)?;
+        }
         output_sharing(&self.sharing, output);
         Ok(())
     }
@@ -308,6 +334,37 @@ mod tests {
         g.check(&names(&["OpenAI"]), &mut |_| {}).unwrap();
         assert!(asked.borrow().is_empty(), "the new yes replaced it");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_unremembered_check_asks_every_time_and_keeps_nothing() {
+        // F-18: a brain this launch did not start. An earlier yes for the
+        // same names does not cover the run, and the answer is not kept.
+        let d = dir("unremembered");
+        let path = d.join(FILE);
+        let (mut g, asked) = gate(&path, false, &[Some(""), Some("")]);
+        let run = names(&["a Freefall brain this launch did not start"]);
+        g.check_unremembered(&run, &mut |_| {}).unwrap();
+        g.check_unremembered(&run, &mut |_| {}).unwrap();
+        assert_eq!(asked.borrow().len(), 2, "asked on every run");
+        assert!(!path.exists(), "the answer is never kept");
+        // A remembered check for the same names still asks: nothing was kept.
+        let (mut g, asked) = gate(&path, false, &[Some("")]);
+        g.check(&run, &mut |_| {}).unwrap();
+        assert_eq!(asked.borrow().len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_unremembered_check_with_yes_keeps_nothing_either() {
+        let d = dir("unremembered-yes");
+        let path = d.join(FILE);
+        let (mut g, asked) = gate(&path, true, &[]);
+        g.check_unremembered(&names(&["a Freefall brain this launch did not start"]), &mut |_| {})
+            .unwrap();
+        assert!(asked.borrow().is_empty());
+        assert!(!path.exists(), "--yes accepts this run only");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
