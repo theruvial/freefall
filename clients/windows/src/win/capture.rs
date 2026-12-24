@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out};
+use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo, black_out, hidden_rects};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -41,6 +43,66 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// How long a grab whose newest queued frame predates it waits for a
+/// newer one before falling back to the freshness decision (F-02).
+const STALE_WAIT: Duration = Duration::from_millis(100);
+
+// QueryPerformanceCounter is the clock Direct3D11CaptureFrame::
+// SystemRelativeTime reports, in 100 ns units. The windows crate's
+// Win32_System_Performance feature is not enabled for this crate, so the
+// two kernel32 calls are declared here (F-02).
+unsafe extern "system" {
+    fn QueryPerformanceCounter(count: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+}
+
+/// Now, in 100 ns units on the QueryPerformanceCounter clock.
+fn qpc_100ns() -> i64 {
+    static FREQ: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let freq = *FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        // SAFETY: a valid out pointer; the call only reads the counter rate.
+        unsafe { QueryPerformanceFrequency(&mut f) };
+        if f > 0 { f } else { 10_000_000 }
+    });
+    let mut count = 0i64;
+    // SAFETY: a valid out pointer.
+    unsafe { QueryPerformanceCounter(&mut count) };
+    (count as i128 * 10_000_000 / freq as i128) as i64
+}
+
+/// What a grab does with the newest frame its pool had queued (F-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Freshness {
+    /// The frame is at least as new as the grab start: use it.
+    Use,
+    /// The newest frame predates the grab, but the pool was not full:
+    /// wait briefly for a newer one, then use what there is — with room
+    /// in the pool nothing was dropped, so that frame is the screen.
+    Wait,
+    /// The newest frame predates the grab and the pool had been full
+    /// (every buffer queued): Windows drops newer frames while the pool
+    /// is full, so a change may have been lost. Wait briefly; if nothing
+    /// newer comes, reopen the stream, whose first frame is current.
+    Reopen,
+}
+
+/// The freshness decision, pure: the newest drained frame's
+/// SystemRelativeTime (100 ns units), how many frames were drained, and
+/// the grab start on the same clock.
+fn freshness(newest: Option<i64>, drained: usize, grab_start: i64) -> Freshness {
+    match newest {
+        Some(t) if t >= grab_start => Freshness::Use,
+        _ if drained >= 2 => Freshness::Reopen,
+        _ => Freshness::Wait,
+    }
+}
+
+/// A frame's SystemRelativeTime in 100 ns units; 0 when it cannot be
+/// read (treated as older than any grab).
+fn frame_time(f: &Direct3D11CaptureFrame) -> i64 {
+    f.SystemRelativeTime().map(|t| t.Duration).unwrap_or(0)
+}
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
@@ -133,6 +195,12 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// The item this stream captures, kept so the stream can be reopened
+    /// (F-02): a reopened stream's first frame is always current.
+    item: GraphicsCaptureItem,
+    /// A reopen failed: the next grab retries it before trusting any
+    /// frame from this stream (F-02).
+    reopen_pending: bool,
 }
 
 impl Stream {
@@ -147,49 +215,78 @@ impl Stream {
             session,
             size,
             last: None,
+            item,
+            reopen_pending: false,
         })
     }
 
-    /// The newest frame: drain what Windows queued, keep the last, read it
-    /// back. Waits for the first frame; later, an unchanged screen reuses the
-    /// previous one.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
-        let deadline = Instant::now()
-            + if self.last.is_none() {
-                FIRST_FRAME_WAIT
-            } else {
-                Duration::ZERO
-            };
-        loop {
-            let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
-                }
+    /// Drain what Windows queued: how many frames came out, and the
+    /// newest one with its SystemRelativeTime (older ones are closed).
+    fn drain(&mut self) -> (usize, Option<(Direct3D11CaptureFrame, i64)>) {
+        let mut count = 0;
+        let mut newest = None;
+        while let Ok(f) = self.pool.TryGetNextFrame() {
+            count += 1;
+            let t = frame_time(&f);
+            if let Some((old, _)) = newest.replace((f, t)) {
+                let _ = old.Close();
             }
-            if let Some(f) = newest {
-                let content = f.ContentSize().map_err(err("content size"))?;
-                if !frame::has_pixels(content.Width, content.Height) {
-                    // A minimized or mid-resize window sends an empty frame:
-                    // skip it (Recreate would fail with E_INVALIDARG) and keep
-                    // the last frame, as for an unchanged screen.
-                    let _ = f.Close();
-                } else {
-                    let surface = f.Surface().map_err(err("surface"))?;
-                    let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
-                    // SAFETY: the surface wraps a D3D11 texture on our device.
-                    let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
-                    let img = d3d.read(&texture, content);
-                    let _ = f.Close();
-                    if content.Width != self.size.Width || content.Height != self.size.Height {
-                        // The window or monitor changed size: new buffers for the next frames.
-                        self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
-                            .map_err(err("recreate"))?;
-                        self.size = content;
-                    }
-                    self.last = Some(img?);
-                }
+        }
+        (count, newest)
+    }
+
+    /// Read one frame back into `last`. An empty frame (a minimized or
+    /// mid-resize window) is skipped: `last` keeps the previous frame.
+    fn read_frame(&mut self, d3d: &D3d, f: Direct3D11CaptureFrame) -> Result<(), String> {
+        let content = f.ContentSize().map_err(err("content size"))?;
+        if !frame::has_pixels(content.Width, content.Height) {
+            // A minimized or mid-resize window sends an empty frame:
+            // skip it (Recreate would fail with E_INVALIDARG) and keep
+            // the last frame, as for an unchanged screen.
+            let _ = f.Close();
+            return Ok(());
+        }
+        let surface = f.Surface().map_err(err("surface"))?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
+        // SAFETY: the surface wraps a D3D11 texture on our device.
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
+        let img = d3d.read(&texture, content);
+        let _ = f.Close();
+        if content.Width != self.size.Width || content.Height != self.size.Height {
+            // The window or monitor changed size: new buffers for the next frames.
+            self.pool
+                .Recreate(&d3d.winrt, FORMAT, 2, content)
+                .map_err(err("recreate"))?;
+            self.size = content;
+        }
+        self.last = Some(img?);
+        Ok(())
+    }
+
+    /// Close this stream and open a fresh one on the same item (the old
+    /// stream's Drop closes its pool and session). On failure the old
+    /// stream stays in place, the error is the caller's, and the next
+    /// grab retries before trusting any frame from it (F-02).
+    fn reopen(&mut self, d3d: &D3d) -> Result<(), String> {
+        match Stream::open(d3d, self.item.clone()) {
+            Ok(s) => {
+                *self = s;
+                Ok(())
+            }
+            Err(e) => {
+                self.reopen_pending = true;
+                Err(e)
+            }
+        }
+    }
+
+    /// Wait for the first frame of a (re)opened stream.
+    fn first_frame(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+        let deadline = Instant::now() + FIRST_FRAME_WAIT;
+        loop {
+            let (_, newest) = self.drain();
+            if let Some((f, _)) = newest {
+                self.read_frame(d3d, f)?;
             }
             if self.last.is_some() || Instant::now() >= deadline {
                 break;
@@ -199,6 +296,60 @@ impl Stream {
         self.last
             .as_ref()
             .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
+    }
+
+    /// The newest frame, and never a frame older than this grab when
+    /// that can be helped (F-02): drain what Windows queued; if the
+    /// newest frame predates the grab, wait briefly for a newer one; if
+    /// the pool had been full and nothing newer came, a change may have
+    /// been dropped while the pool was full, so reopen the stream and
+    /// use its first frame, which is always current. A failed reopen is
+    /// an error, never the stale frame. An unchanged screen reuses the
+    /// previous frame.
+    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+        if self.reopen_pending {
+            self.reopen(d3d)?;
+        }
+        let grab_start = qpc_100ns();
+        let (drained, mut newest) = self.drain();
+        match freshness(newest.as_ref().map(|(_, t)| *t), drained, grab_start) {
+            Freshness::Use => {
+                if let Some((f, _)) = newest {
+                    self.read_frame(d3d, f)?;
+                }
+            }
+            verdict => {
+                let deadline = Instant::now() + STALE_WAIT;
+                let mut fresh = false;
+                while Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                    let (_, more) = self.drain();
+                    if let Some((f, t)) = more {
+                        if let Some((old, _)) = newest.replace((f, t)) {
+                            let _ = old.Close();
+                        }
+                        if t >= grab_start {
+                            fresh = true;
+                            break;
+                        }
+                    }
+                }
+                if !fresh && verdict == Freshness::Reopen {
+                    if let Some((f, _)) = newest.take() {
+                        let _ = f.Close();
+                    }
+                    self.reopen(d3d)?;
+                    return self.first_frame(d3d);
+                }
+                if let Some((f, _)) = newest {
+                    self.read_frame(d3d, f)?;
+                }
+            }
+        }
+        if self.last.is_none() {
+            return self.first_frame(d3d);
+        }
+        Ok(self.last.as_ref().unwrap())
     }
 }
 
@@ -253,6 +404,11 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// The password-manager rectangles read after the previous grab of
+    /// each display: blacked out again on the next grab, so a password
+    /// window that opened during one grab stays hidden on the next
+    /// frame too (F-02). Keyed by display id.
+    prev_hide: HashMap<u32, Vec<[f64; 4]>>,
 }
 
 impl WinCapture {
@@ -277,6 +433,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            prev_hide: HashMap::new(),
         })
     }
 
@@ -329,6 +486,25 @@ impl WinCapture {
         }
         let d3d = &self.d3d;
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+    }
+
+    /// Black out the password-manager rectangles in `img`: the plan's
+    /// set (read before the grab), the set read now, after the grab, and
+    /// the previous grab's after-set for this display (F-02) — then
+    /// remember this grab's after-set as the next grab's previous one.
+    fn hide(&mut self, img: &mut Bgra, display: u32, plan: &CapturePlan) {
+        let after = if plan.hide_password_managers {
+            hidden_rects(&probe::password_manager_windows(), plan.region)
+        } else {
+            Vec::new()
+        };
+        let mut hide = plan.hide.clone();
+        hide.extend(after.iter().copied());
+        if let Some(prev) = self.prev_hide.get(&display) {
+            hide.extend(prev.iter().copied());
+        }
+        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
+        self.prev_hide.insert(display, after);
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -391,8 +567,7 @@ impl Capture for WinCapture {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            let hide = plan.hidden_after_grab(probe::password_manager_windows);
-            black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
+            self.hide(&mut img, display, plan);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -444,12 +619,38 @@ impl Capture for WinCapture {
             })
             .collect();
         let mut img = frame::composite(plan.region, &layers);
-        let hide = plan.hidden_after_grab(probe::password_manager_windows);
-        black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
+        self.hide(&mut img, display, plan);
         self.encode(img, Some(target))
     }
 
     fn password_manager_windows(&self) -> Vec<[f64; 4]> {
         probe::password_manager_windows()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Freshness, freshness};
+
+    #[test]
+    fn a_frame_from_the_grab_itself_is_used() {
+        assert_eq!(freshness(Some(100), 1, 100), Freshness::Use);
+        assert_eq!(freshness(Some(250), 2, 100), Freshness::Use);
+        assert_eq!(freshness(Some(250), 0, 100), Freshness::Use);
+    }
+
+    #[test]
+    fn a_stale_frame_with_room_in_the_pool_waits_then_is_used() {
+        assert_eq!(freshness(Some(50), 1, 100), Freshness::Wait);
+        assert_eq!(freshness(Some(50), 0, 100), Freshness::Wait);
+        assert_eq!(freshness(None, 0, 100), Freshness::Wait);
+        assert_eq!(freshness(None, 1, 100), Freshness::Wait);
+    }
+
+    #[test]
+    fn a_stale_frame_from_a_full_pool_reopens_the_stream() {
+        assert_eq!(freshness(Some(50), 2, 100), Freshness::Reopen);
+        assert_eq!(freshness(Some(99), 2, 100), Freshness::Reopen);
+        assert_eq!(freshness(None, 2, 100), Freshness::Reopen);
     }
 }
