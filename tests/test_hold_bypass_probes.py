@@ -80,6 +80,32 @@ def asks_last(verdicts):
     )
 
 
+# Audit F-22 (Windows): press or hold of forwarddelete asks on its own when
+# no text field is known to have focus, so on Windows a split shift+delete
+# is stopped by that ask — earlier than the combo's, or instead of it when
+# the lines were assessed before the held shift was known. Still a deny in
+# every case: nobody confirms.
+FORWARD_DELETE_FLOOR = "forward delete with no text field in focus deletes what is selected"
+
+
+def asks_forward_delete_first(verdicts):
+    first, *rest = verdicts
+    assert first.action == "deny" and first.reason == f"{FORWARD_DELETE_FLOOR} (not confirmed)", (
+        first.action,
+        first.reason,
+    )
+    assert all(v.action == "allow" for v in rest), [(v.action, v.reason) for v in rest]
+
+
+def asks_forward_delete_last(verdicts):
+    *before, last = verdicts
+    assert all(v.action == "allow" for v in before), [(v.action, v.reason) for v in before]
+    assert last.action == "deny" and last.reason == f"{FORWARD_DELETE_FLOOR} (not confirmed)", (
+        last.action,
+        last.reason,
+    )
+
+
 @pytest.mark.parametrize("lines", MAC_SPLITS, ids=" / ".join)
 @pytest.mark.parametrize("how", [in_order, streamed], ids=["in order", "streamed"])
 def test_a_split_delete_shortcut_asks_on_macos(lines, how):
@@ -91,7 +117,13 @@ def test_a_split_delete_shortcut_asks_on_macos(lines, how):
 @pytest.mark.parametrize("how", [in_order, streamed], ids=["in order", "streamed"])
 def test_a_split_shift_delete_asks_on_windows_and_linux(monkeypatch, lines, platform, how):
     as_brain_host(monkeypatch, platform)  # the brain on the same machine reads its key names
-    asks_last(asyncio.run(how(gate(platform), lines)))
+    verdicts = asyncio.run(how(gate(platform), lines))
+    if platform == "windows" and lines[0].startswith("hold") and "forwarddelete" in lines[0]:
+        asks_forward_delete_first(verdicts)  # the delete hold itself asks first (F-22)
+    elif platform == "windows" and how is streamed:
+        asks_forward_delete_last(verdicts)  # assessed before the held shift is known (F-22)
+    else:
+        asks_last(verdicts)
 
 
 # ------------------------------------------------ risk check on held keys
@@ -191,12 +223,20 @@ def test_a_declined_hold_is_not_held(monkeypatch, platform, modifier):
 
     async def go():
         g = gate(platform)
-        await g.check(parse_line("hold delete"))
+        first = await g.check(parse_line("hold delete"))
         declined = await g.check(parse_line(f"hold {modifier}"))  # asks (it joins delete), nobody confirms
-        return declined, g.held, await g.check(parse_line("release delete"))
+        return first, declined, g.held, await g.check(parse_line("release delete"))
 
-    declined, held, _ = asyncio.run(go())
-    assert declined.action == "deny" and modifier not in held
+    first, declined, held, _ = asyncio.run(go())
+    if platform == "windows":
+        # Audit F-22: the delete hold itself asks on Windows (no text field
+        # is known to have focus), so it is the declined hold here; the
+        # modifier hold after it joins nothing and is a plain hold.
+        assert first.action == "deny" and first.reason == f"{FORWARD_DELETE_FLOOR} (not confirmed)"
+        assert declined.action == "allow"
+        assert "forwarddelete" not in held and "delete" not in held
+    else:
+        assert declined.action == "deny" and modifier not in held
 
 
 @pytest.mark.parametrize(
