@@ -77,6 +77,7 @@ from ..commands import (
     element_names,
     element_role,
     quote,
+    visible,
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
@@ -2910,7 +2911,7 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    prompt = f"\n[confirm] {describe_command(cmd)}  ({visible(verdict.reason)}). Run it? [y/N] "
     try:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed

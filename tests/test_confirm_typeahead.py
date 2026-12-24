@@ -183,3 +183,61 @@ def test_the_live_prompt_still_takes_live_typed_after_it(tty, monkeypatch):
     assert cli.main(["run", "--provider", "ollama:test", "--live", "--text", "hi"]) == 0
     reader.join(5)
     start.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        ("press return (only closes the tooltip)", "press return"),
+        ("press return \x1b[2K harmless", "press return"),
+        ("press cmd+backspace", "press cmd+backspace"),
+        ("hold shift just to select", "hold shift"),
+        ("release mouse right and nothing else", "release mouse right"),
+    ],
+)
+def test_a_prompt_shows_the_parsed_keys_not_the_models_trailing_text(line, shown):
+    """Audit F-21."""
+    from freefall.commands import describe_command, parse_line
+
+    assert describe_command(parse_line(line)) == shown
+
+
+def test_control_characters_are_made_visible_in_the_terminal_prompt(monkeypatch):
+    import asyncio
+
+    from freefall.commands import Command
+    from freefall.safety import gate
+
+    asked = []
+    monkeypatch.setattr(gate, "ask_line", lambda prompt: asked.append(prompt) or "n")
+    override = "\N{RIGHT-TO-LEFT OVERRIDE}"
+    cmd = Command("type", {"text": "x"}, 'type "x\x1b[2K\r' + override + 'y"')
+    verdict = gate.Verdict("confirm", 'the focused element is field "a\x1b[1Ab"')
+    assert asyncio.run(gate.terminal_confirm(cmd, verdict)) is False
+    body = asked[0].lstrip("\n")
+    assert not any(c in body for c in ("\x1b", "\r", "\n", override))
+    assert "\\x1b[2K\\x0d" in body and "a\\x1b[1Ab" in body
+
+
+def test_control_characters_are_made_visible_in_the_apps_prompt():
+    import asyncio
+    from types import SimpleNamespace
+
+    from freefall.commands import parse_line
+    from freefall.safety.gate import Verdict
+    from freefall.server.dispatch import WireGate
+
+    seen = {}
+
+    async def request(key, kind, timeout, **fields):
+        seen.update(fields)
+        return False
+
+    async def label(text):
+        pass
+
+    session = SimpleNamespace(request=request, label=label, cmd_id=1)
+    gate = SimpleNamespace(s=session, held=set())
+    verdict = Verdict("confirm", "the focused element is field \"a\x1bb\"")
+    asyncio.run(WireGate.ask(gate, parse_line("press return (nothing happens)"), verdict))
+    assert seen["summary"] == 'press return (the focused element is field "a\\x1bb")'

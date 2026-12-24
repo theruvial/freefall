@@ -35,6 +35,7 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Union
 
@@ -186,11 +187,47 @@ def element_text(cmd: "Command") -> str:
     return element_describe(el) if el else ""
 
 
+# Characters that redraw or reorder a prompt: controls, format characters
+# (bidirectional overrides) and line separators. The two joiners stay: Indic
+# and Persian text and emoji are written with them.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+_JOINERS = frozenset({"\N{ZERO WIDTH NON-JOINER}", "\N{ZERO WIDTH JOINER}"})
+
+
+def visible(text: str) -> str:
+    """`text` with every hidden character written as its escape (`\\x1b`), for
+    anything a person approves (audit F-21)."""
+    return "".join(
+        ascii(ch)[1:-1] if ord(ch) > 126 and unicodedata.category(ch) in _HIDDEN_CATEGORIES and ch not in _JOINERS
+        else f"\\x{ord(ch):02x}" if ord(ch) < 32 or ord(ch) == 127
+        else ch
+        for ch in text
+    )
+
+
+def shown_line(cmd: "Command") -> str:
+    """The line as a confirmation shows it. A press, hold or release is written
+    from the parsed keys, so words the model added after them ("press return
+    (only closes the tooltip)") never reach the person asked (audit F-21)."""
+    args = cmd.args
+    if cmd.verb == "press":
+        keys = args["keys"]
+    elif cmd.verb in ("hold", "release"):
+        keys = [args["key"]]
+    else:
+        return visible(cmd.raw)
+    # "delete" is the internal name for Backspace.
+    line = f"{cmd.verb} " + "+".join("backspace" if k == "delete" else k for k in keys)
+    if args.get("key") == "mouse" and args.get("button", "left") != "left":
+        line += f" {args['button']}"
+    return visible(line)
+
+
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""
     what = element_text(cmd)
-    return f"{cmd.raw} ({what})" if what else cmd.raw
+    return f"{shown_line(cmd)} ({visible(what)})" if what else shown_line(cmd)
 
 
 @dataclass
