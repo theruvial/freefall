@@ -353,6 +353,11 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # The safety checker this session runs: the brain's configured
+        # decider, unless session.create names another the user allows
+        # (create() checks it with safety/egress.check; the test decider
+        # "fake" is accepted only when configured or listed, audit F-03).
+        self.decider_spec = cfg.decider
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -508,6 +513,17 @@ class Session:
             self.confirmations = True  # anyone may ask for confirmations
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
+        asked_decider = data.get("decider")
+        if asked_decider is not None:
+            # A client may name this session's safety checker only within
+            # what the user configured or listed (safety/egress.check), as
+            # an MCP caller may for run_task: in particular the test
+            # decider "fake", which scores every action as no risk, is
+            # accepted only when it is the configured decider or in
+            # allowed_deciders (audit F-03, open question 5). Before this
+            # the field was silently ignored, so what a client asked for
+            # and what the session ran could differ without a word.
+            self.decider_spec = egress.check("decider", asked_decider, self.cfg)
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -519,7 +535,7 @@ class Session:
             session=self.id,
             brain="freefall/0.2",
             provider=self.cfg.provider,
-            decider=self.cfg.decider,
+            decider=self.decider_spec,
             # The app names every company these send data to in its disclosure,
             # including for a brain it did not start (public #1250).
             stt=self.cfg.stt,
@@ -1016,10 +1032,10 @@ class Session:
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
         if model is None:
-            decision = get_decider(decider or cfg.decider, cfg)
+            decision = get_decider(decider or self.decider_spec, cfg)
         else:
             try:
-                decision = get_decider(decider or cfg.decider, cfg)
+                decision = get_decider(decider or self.decider_spec, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
@@ -1535,7 +1551,7 @@ class Session:
                     except Exception:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
+                decider = get_decider(self.decider_spec, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
@@ -1858,7 +1874,7 @@ class Session:
                     await self.label("Thinking")
                 try:
                     await self.fresh()
-                    answers = await get_decider(self.cfg.decider, self.cfg).decide(
+                    answers = await get_decider(self.decider_spec, self.cfg).decide(
                         [Question(**q) for q in args["questions"]],
                         images=self.ring.latest(),
                     )
