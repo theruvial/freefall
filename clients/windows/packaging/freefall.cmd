@@ -51,7 +51,7 @@ rem --only-named-hosted: a key in the environment alone never picks a hosted
 rem safety checker or speech-to-text (as the client's own brain start).
 start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted
 for /l %%i in (1,1,60) do (
-  timeout /t 1 /nobreak >nul
+  "%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul
   "%CLIENT%" --fake >nul 2>&1 && goto ready
 )
 echo The brain did not answer within a minute. Open the "Freefall brain"

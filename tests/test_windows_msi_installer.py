@@ -361,3 +361,10 @@ def test_the_lock_tool_reads_and_writes_utf8():
     assert len(calls) >= 8
     for call in calls:
         assert 'encoding="utf-8"' in call, call
+
+
+def test_the_launcher_calls_timeout_by_its_full_path():
+    """Audit F-39: a bare name is looked up in the current folder and on PATH
+    first, so another program called timeout could run instead."""
+    waits = [ln.strip() for ln in START.splitlines() if "/nobreak" in ln]
+    assert waits == [r'"%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul']
