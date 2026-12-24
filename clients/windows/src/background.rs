@@ -107,7 +107,7 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
                 }
             }
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
-                if MODIFIER_NAMES.contains(&key.to_ascii_lowercase().as_str()) {
+                if MODIFIER_NAMES.contains(&keys::canonical_key(key).as_str()) {
                     return Err("bad_command: shortcuts with modifiers need drive mode on Windows".into());
                 }
                 let vk = match keys::virtual_key(key)? {
@@ -228,6 +228,24 @@ mod tests {
             PlannedEvent::KeyDown { key: "s".into() },
         ];
         assert!(messages(&ev).unwrap_err().contains("drive mode"));
+    }
+
+    #[test]
+    fn every_modifier_name_is_refused_in_background() {
+        for name in [
+            "meta",
+            "super",
+            "command",
+            "rightwin",
+            "rightalt",
+            "rightctrl",
+            "opt",
+            "ctl",
+            "⇧",
+        ] {
+            let ev = [PlannedEvent::KeyDown { key: name.into() }];
+            assert!(messages(&ev).unwrap_err().contains("drive mode"), "{name}");
+        }
     }
 
     #[test]

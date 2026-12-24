@@ -261,7 +261,8 @@ def action_to_lines(
             lines.append(f"click {pt[0]} {pt[1]}")
         if data.get("clear_before_typing"):
             lines.append("press ctrl+a" if sys.platform == "win32" else "press cmd+a")
-            lines.append("press delete")
+            # "delete" is forward delete to a Windows brain and client.
+            lines.append("press backspace" if sys.platform == "win32" else "press delete")
         text = data.get("text")
         if isinstance(text, str) and text:
             for idx in range(0, len(text), MAX_TYPE_CHARS):

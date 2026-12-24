@@ -609,3 +609,12 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize("platform", ["windows", "macos"])
+def test_a_spoken_backspace_is_sent_as_backspace_not_as_delete(monkeypatch, platform):
+    """"delete" is forward delete to a Windows brain and client (audit F-07)."""
+    as_brain_host(monkeypatch, platform)
+    lines = instant.plan(instant.match("press backspace", platform=platform), 640, 400)
+    assert lines == ["press backspace"]
+    assert parse_line(lines[0]).args["keys"] == ["delete"]

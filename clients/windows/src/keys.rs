@@ -46,14 +46,11 @@ pub fn wheel_units(lines: i64) -> Option<i16> {
 pub const MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
     ("backspace", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
-    ("enter", 0x0D),
     ("capslock", 0x14),
     ("escape", 0x1B),
-    ("esc", 0x1B),
     ("space", 0x20),
     ("pageup", 0x21),
     ("pagedown", 0x22),
@@ -66,20 +63,77 @@ const NAMED: &[(&str, u16)] = &[
     ("forwarddelete", 0x2E),
     ("help", 0x2F),
     ("cmd", 0x5B),
-    ("win", 0x5B),
     ("rightcmd", 0x5C),
     ("shift", 0xA0),
     ("rightshift", 0xA1),
     ("control", 0xA2),
-    ("ctrl", 0xA2),
     ("rightcontrol", 0xA3),
     ("option", 0xA4),
-    ("alt", 0xA4),
     ("rightoption", 0xA5),
     ("mute", 0xAD),
     ("volumedown", 0xAE),
     ("volumeup", 0xAF),
 ];
+
+/// The other names the brain accepts, each with the name used below. The
+/// brain sends a line as the model wrote it, so these must mean what they mean
+/// to a Windows brain (`ALIASES` and `normalize_key` in
+/// `src/freefall/act/keys.py`): "delete" is forward delete there, and
+/// Backspace is "backspace" (audit F-07).
+const ALIASES: &[(&str, &str)] = &[
+    ("delete", "forwarddelete"),
+    ("del", "forwarddelete"),
+    ("bksp", "backspace"),
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("win", "cmd"),
+    ("⌘", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("rightalt", "rightoption"),
+    ("rightctrl", "rightcontrol"),
+    ("alt", "option"),
+    ("opt", "option"),
+    ("⌥", "option"),
+    ("ctrl", "control"),
+    ("ctl", "control"),
+    ("⌃", "control"),
+    ("⇧", "shift"),
+    ("enter", "return"),
+    ("ret", "return"),
+    ("↩", "return"),
+    ("esc", "escape"),
+    ("pgup", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_up", "pageup"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "+"),
+];
+
+/// `key` in lower case, with an alias replaced by the name it stands for.
+pub fn canonical_key(key: &str) -> String {
+    let k = key.to_ascii_lowercase();
+    match ALIASES.iter().find(|(alias, _)| *alias == k) {
+        Some((_, name)) => (*name).into(),
+        None => k,
+    }
+}
 
 const EXTENDED: &[&str] = &[
     "pageup",
@@ -92,7 +146,6 @@ const EXTENDED: &[&str] = &[
     "down",
     "forwarddelete",
     "cmd",
-    "win",
     "rightcmd",
     "rightcontrol",
     "rightoption",
@@ -111,7 +164,7 @@ pub enum Vk {
 }
 
 pub fn virtual_key(key: &str) -> Result<Vk, String> {
-    let k = key.to_ascii_lowercase();
+    let k = canonical_key(key);
     if let Some((_, vk)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(Vk::Code(*vk));
     }
@@ -134,7 +187,7 @@ pub const EXTENDED_VKS: [u16; 16] = [
 ];
 
 pub fn is_extended(key: &str) -> bool {
-    EXTENDED.contains(&key.to_ascii_lowercase().as_str())
+    EXTENDED.contains(&canonical_key(key).as_str())
 }
 
 /// A global pixel to SendInput's 0..65535 absolute space over the virtual
@@ -654,6 +707,65 @@ mod tests {
             };
             assert!(EXTENDED_VKS.contains(&vk), "{k} {vk:#x}");
         }
+    }
+
+    #[test]
+    fn every_key_name_means_what_it_means_to_the_windows_brain() {
+        // The names of src/freefall/act/keys.py, as a Windows brain reads them:
+        // "delete" is forward delete and "backspace" is Backspace.
+        for (name, vk) in [
+            ("delete", 0x2E),
+            ("Delete", 0x2E),
+            ("del", 0x2E),
+            ("forwarddelete", 0x2E),
+            ("backspace", 0x08),
+            ("bksp", 0x08),
+            ("command", 0x5B),
+            ("meta", 0x5B),
+            ("super", 0x5B),
+            ("⌘", 0x5B),
+            ("rightwin", 0x5C),
+            ("rightalt", 0xA5),
+            ("rightctrl", 0xA3),
+            ("opt", 0xA4),
+            ("⌥", 0xA4),
+            ("ctl", 0xA2),
+            ("⌃", 0xA2),
+            ("⇧", 0xA0),
+            ("ret", 0x0D),
+            ("↩", 0x0D),
+            ("pgup", 0x21),
+            ("page_up", 0x21),
+            ("pgdn", 0x22),
+            ("page_down", 0x22),
+            ("arrowleft", 0x25),
+            ("arrowup", 0x26),
+            ("arrowright", 0x27),
+            ("arrowdown", 0x28),
+            ("spacebar", 0x20),
+        ] {
+            assert_eq!(virtual_key(name), Ok(Vk::Code(vk)), "{name}");
+        }
+        for (name, c) in [
+            ("minus", '-'),
+            ("equal", '='),
+            ("equals", '='),
+            ("comma", ','),
+            ("period", '.'),
+            ("slash", '/'),
+            ("backslash", '\\'),
+            ("semicolon", ';'),
+            ("quote", '\''),
+            ("backtick", '`'),
+            ("grave", '`'),
+            ("plus", '+'),
+        ] {
+            assert_eq!(virtual_key(name), Ok(Vk::NeedsLayout(c)), "{name}");
+        }
+        for name in ["delete", "del", "pgup", "arrowleft", "rightctrl", "meta"] {
+            assert!(is_extended(name), "{name}");
+        }
+        assert!(!is_extended("backspace") && !is_extended("bksp"));
     }
 
     #[test]
