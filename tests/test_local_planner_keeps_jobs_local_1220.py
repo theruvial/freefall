@@ -48,9 +48,11 @@ def test_a_local_planner_keeps_the_safety_check_and_voice_local(env, provider):
     cfg = load_config(overrides={"provider": provider})
     assert cfg.decider == "local"
     assert cfg.stt == "off"
-    assert len(cfg.kept_local) == 2
+    assert cfg.grounder == ""
+    assert len(cfg.kept_local) == 3
     assert f"instead of {HOSTED_DECIDER}" in cfg.kept_local[0]
     assert HOSTED_STT in cfg.kept_local[1]
+    assert "grounder" in cfg.kept_local[2]
 
 
 def test_a_hosted_planner_changes_nothing(env):
@@ -66,7 +68,9 @@ def test_ollama_on_another_host_is_not_local(env):
 
 
 def test_a_flag_names_the_job(env):
-    cfg = load_config(overrides={"provider": "ollama:m", "decider": HOSTED_DECIDER, "stt": HOSTED_STT})
+    cfg = load_config(
+        overrides={"provider": "ollama:m", "decider": HOSTED_DECIDER, "stt": HOSTED_STT, "grounder": Config().grounder}
+    )
     assert (cfg.decider, cfg.stt, cfg.kept_local) == (HOSTED_DECIDER, HOSTED_STT, [])
 
 
@@ -154,5 +158,5 @@ def test_the_brain_start_notes_say_what_was_kept_local(env):
 
     cfg = load_config(overrides={"provider": "ollama:m"})
     notes = serve_notes(cfg)
-    assert notes[:2] == cfg.kept_local
+    assert notes[: len(cfg.kept_local)] == cfg.kept_local
     assert not any("safety checker" in n and "has no key" in n for n in notes)

@@ -167,3 +167,44 @@ def test_an_ollama_cloud_model_is_not_local_even_on_a_loopback_server(spec):
 @pytest.mark.parametrize("spec", ["ollama", "ollama:llama3:8b", "ollama:cloud", "ollama:my-cloud", "vllm:x:cloud"])
 def test_other_self_hosted_models_stay_local(spec):
     assert egress.is_local("provider", spec, _cfg())
+
+
+def test_keep_unnamed_local_clears_an_unnamed_hosted_grounder():
+    """The default grounder is hosted (Gemini): a brain that keeps unnamed
+    jobs on this computer must not send Live frames to it either (audit
+    B-8). With no grounder, Live find reports no match instead."""
+    cfg = _cfg(decider="local", stt="off")
+    assert cfg.grounder  # the premise: a hosted grounder is configured
+    notes = egress.keep_unnamed_local(cfg, "this brain sends data only to hosted services you named")
+    assert cfg.grounder == ""
+    assert any(cfg.grounder in n or "grounder" in n for n in notes)
+    assert any("gemini-computer-use" in n for n in notes)
+
+
+def test_keep_unnamed_local_keeps_a_named_grounder():
+    cfg = _cfg(decider="local", stt="off")
+    cfg.named = frozenset({"grounder"})
+    notes = egress.keep_unnamed_local(cfg, "why")
+    assert cfg.grounder == Config().grounder
+    assert notes == []
+
+
+def test_keep_unnamed_local_keeps_a_local_grounder():
+    cfg = _cfg(decider="local", stt="off", grounder="ollama:llama3")
+    notes = egress.keep_unnamed_local(cfg, "why")
+    assert cfg.grounder == "ollama:llama3"
+    assert notes == []
+
+
+def test_keep_unnamed_local_without_a_grounder_says_nothing():
+    cfg = _cfg(decider="local", stt="off", grounder="")
+    notes = egress.keep_unnamed_local(cfg, "why")
+    assert cfg.grounder == ""
+    assert notes == []
+
+
+def test_keep_local_clears_an_unnamed_hosted_grounder_too():
+    cfg = _cfg(provider="ollama:llama3", decider="local", stt="off")
+    notes = egress.keep_local(cfg)
+    assert cfg.grounder == ""
+    assert any("grounder" in n for n in notes)

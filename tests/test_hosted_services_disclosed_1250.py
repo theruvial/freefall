@@ -78,6 +78,7 @@ def test_only_named_hosted_keeps_unnamed_jobs_on_this_computer(env, capsys):
 
 def test_only_named_hosted_keeps_what_the_user_named(env):
     env.setenv("FREEFALL_DECIDER", "structured:anthropic:claude-haiku-5")
+    env.setenv("FREEFALL_GROUNDER", Config().grounder)
     cfg = serve_config(env, "--only-named-hosted", "--stt", HOSTED_STT)
     assert (cfg.decider, cfg.stt) == ("structured:anthropic:claude-haiku-5", HOSTED_STT)
     assert cfg.kept_local == []

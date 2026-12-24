@@ -106,12 +106,13 @@ def keep_local(cfg: Config) -> list[str]:
 
 
 def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:v3") -> list[str]:
-    """The safety check and speech-to-text the user did not name stay on this
-    computer: the offline 'local' checker, and push to talk off. Used by
-    keep_local, and by `serve --only-named-hosted` (the Windows client's
-    bundled brain, which inherits the shell's keys: a key in the environment
-    alone never sends anything to that company). `why` starts each note.
-    Changes `cfg`; returns what it changed, in plain words.
+    """The safety check, speech-to-text and Live grounder the user did not
+    name stay on this computer: the offline 'local' checker, push to talk
+    off, and no grounder (Live find then uses the accessibility list only).
+    Used by keep_local, and by `serve --only-named-hosted` (the Windows
+    client's bundled brain, which inherits the shell's keys: a key in the
+    environment alone never sends anything to that company). `why` starts
+    each note. Changes `cfg`; returns what it changed, in plain words.
     """
     notes = []
     if "decider" not in cfg.named and not is_local("decider", cfg.decider, cfg):
@@ -127,6 +128,14 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
             "or set stt to choose a hosted one"
         )
         cfg.stt = "off"
+    if "grounder" not in cfg.named and cfg.grounder and not is_local("provider", cfg.grounder, cfg):
+        # The default grounder is hosted: without this, Live find sent the
+        # whole frame to it although the user named another service (B-8).
+        notes.append(
+            f"{why}, so Live find uses the accessibility list only instead of "
+            f"sending the screen to {cfg.grounder} (set grounder to choose a hosted one)"
+        )
+        cfg.grounder = ""
     return notes
 
 
