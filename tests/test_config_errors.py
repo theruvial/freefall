@@ -105,3 +105,30 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "value"),
+    [("true ", True), (" ON", True), ("1", True), ("yes", True), ("false ", False), ("0", False), ("No", False),
+     ("off", False)],
+)
+def test_a_boolean_env_value_is_read_with_spaces_and_case_ignored(raw, value, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", raw)
+    assert config.load_config().confirmations is value
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_an_empty_boolean_env_value_keeps_the_current_value(raw, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", raw)
+    cfg = config.load_config()
+    assert cfg.confirmations is True and "confirmations" not in cfg.named
+
+
+@pytest.mark.parametrize("raw", ["ture", "enabled", "2"])
+def test_a_mistyped_boolean_env_value_is_refused_not_read_as_off(raw, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", raw)
+    with pytest.raises(config.ConfigError, match="FREEFALL_CONFIRMATIONS must be"):
+        config.load_config()

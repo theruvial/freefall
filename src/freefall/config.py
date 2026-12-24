@@ -438,9 +438,22 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     return applied
 
 
+def _blank_bool(current: Any, raw: str) -> bool:
+    """An empty boolean variable counts as not set."""
+    return isinstance(current, bool) and not raw.strip()
+
+
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        # Strict: cmd.exe's `set X=true && ...` keeps a trailing space, and a
+        # typo must not read as "off" (audit F-13: it turned confirmations off).
+        word = raw.strip().lower()
+        if word in {"1", "true", "yes", "on"}:
+            return True
+        if word in {"0", "false", "no", "off"}:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be 1, true, yes, on, 0, false, no or off, got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)
@@ -575,11 +588,11 @@ def load_config(
             continue
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
+        if raw is not None and not isinstance(getattr(cfg, f.name), dict) and not _blank_bool(getattr(cfg, f.name), raw):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
             named.add(f.name)
     for env, name in FREEFALL_ENVS.items():
-        if os.environ.get(env):
+        if os.environ.get(env) and not _blank_bool(getattr(cfg, name), os.environ[env]):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
             named.add(name)
     if overrides:
