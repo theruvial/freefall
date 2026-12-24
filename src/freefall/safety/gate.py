@@ -1463,10 +1463,30 @@ ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter addres
 
 def presses_return(cmd: Command) -> bool:
     """`press` or `hold` of Return, with or without modifiers (Enter is the
-    same key: commands.py maps it to return)."""
+    same key: commands.py maps it to return), or Control+M or Control+J."""
+    if return_chord(cmd):
+        return True
     if cmd.verb == "press":
         return "return" in cmd.args["keys"]
     return cmd.verb == "hold" and cmd.args.get("key") == "return"
+
+
+def return_chord(cmd: Command, held: Iterable[str] = ()) -> bool:
+    """Control+M or Control+J (RETURN_CHORDS), which run a line like Return
+    and so get its questions (audit F-06): a press or key hold of the combo,
+    or M or J pressed, held or typed under a held Control (`held`: the keys
+    already down, without sides)."""
+    held = set(held)
+    if cmd.verb == "press":
+        keys = set(cmd.args["keys"])
+    elif cmd.verb == "hold":
+        keys = {str(cmd.args.get("key"))}
+    elif cmd.verb in TEXT_VERBS:
+        return "control" in held and any(typed_key(ch) in ("m", "j") for ch in cmd.args["text"])
+    else:
+        return False
+    keys = {_unside(k) for k in keys} | (held & {"control"})
+    return any(c <= keys for c in RETURN_CHORDS)
 
 
 def search_or_address_field(el: dict) -> bool:
@@ -1585,7 +1605,10 @@ def return_may_send(el: object, app: str | None = None) -> bool:
 
 
 def is_focus_key(cmd: Command) -> bool:
-    """`press` or `hold` of Space or Return: it presses whatever has focus."""
+    """`press` or `hold` of Space or Return (or Control+M or Control+J): it
+    presses whatever has focus."""
+    if return_chord(cmd):
+        return True
     if cmd.verb == "press":
         return bool(set(cmd.args["keys"]) & FOCUS_KEYS)
     return cmd.verb == "hold" and cmd.args.get("key") in FOCUS_KEYS
@@ -2735,16 +2758,17 @@ class SafetyGate:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            chord = return_chord(cmd, self.held_keys(held))  # also under a held Control
+            if not floor and (chord or presses_focus(cmd)) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
+            if not floor and (chord or presses_return(cmd)):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
                 # it run. It asks like unknown focus does, unless
                 # the field is a single-line search or address field, or a
                 # plain Return (Shift at most) in a document or text area of
                 # an editor app the client named.
-                plain = self.keys_down(cmd, held) <= {"return", "shift"}
+                plain = not chord and self.keys_down(cmd, held) <= {"return", "shift"}
                 editor = app if plain and self.platform == "macos" else None
                 field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
                 if field is not None:

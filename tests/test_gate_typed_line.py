@@ -12,6 +12,7 @@ import pytest
 from brain_host import as_brain_host
 
 from freefall.commands import parse_line
+from freefall.decide.fake import FakeDecider
 from freefall.safety import gate
 from freefall.safety.gate import TYPED_LINE_CAP, TYPED_LINE_NOTE, SafetyGate, Verdict
 
@@ -224,3 +225,41 @@ def test_the_line_spans_the_session_not_one_gate(monkeypatch):
     out, line = asyncio.run(go())
     assert [v.action for v in out] == ["allow", "allow", "deny"], [(v.action, v.reason) for v in out]
     assert out[-1].reason.endswith(TYPED_LINE_NOTE) and line.text == "sudo ls", "a denied Return leaves the line"
+
+
+@pytest.mark.parametrize("platform", ["windows", "macos"])
+@pytest.mark.parametrize(
+    "lines",
+    [["press ctrl+m"], ["press ctrl+j"], ["hold ctrl", "press m"], ["hold ctrl", "hold j"], ["hold ctrl", 'type "m"']],
+)
+def test_control_m_and_j_get_the_question_return_gets(monkeypatch, platform, lines):
+    """A terminal runs the line on them, so an unknown focus asks (audit F-06)."""
+    as_brain_host(monkeypatch, platform)
+    g = SafetyGate(FakeDecider({"risk": 0}), platform=platform)
+    for line in lines[:-1]:
+        asyncio.run(g.finalize(parse_line(line), Verdict("allow")))
+    v = asyncio.run(g.assess(parse_line(lines[-1])))
+    assert (v.action, v.reason) == ("confirm", "the focused element is unknown")
+
+
+@pytest.mark.parametrize("line", ["press return", "press ctrl+m", "press ctrl+j"])
+@pytest.mark.parametrize(
+    ("role", "asks"),
+    [("AXTextArea", True), ("AXSearchField", False)],
+)
+def test_control_m_and_j_ask_in_the_same_fields_as_return(monkeypatch, line, role, asks):
+    as_brain_host(monkeypatch, "macos")
+    g = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    field = {"id": 1, "role": role, "name": "Box"}
+    v = asyncio.run(g.assess(parse_line(line), targets=[field]))
+    assert (v.action == "confirm") is asks, v
+
+
+def test_control_m_in_a_brain_reads_the_focused_field_like_return():
+    from test_stop_before_send import build
+
+    brain, _, _, _ = build()
+    field = {"id": 1, "role": "AXTextField", "name": "Box"}
+    brain._focused = lambda: [field]
+    assert brain._plan(parse_line("press return"))["targets"] == [field]
+    assert brain._plan(parse_line("press ctrl+m"))["targets"] == [field]

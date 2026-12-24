@@ -59,6 +59,7 @@ from ..safety.gate import (
     has_line_break,
     leaves_field_at,
     presses_focus,
+    return_chord,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -1143,6 +1144,7 @@ class Brain:
         screen = list(self.table.elements.values()) if self.table is not None else []
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
+        focus_key = focus_key or return_chord(cmd, self.gate.held_keys(held))  # Control+M or J
         if v in ("press", "hold", "type", "el_type"):
             self._focus_at[id(cmd)] = self._focused()
         if v in ("click", "double") and "x" in a:
