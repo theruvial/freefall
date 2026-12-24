@@ -64,9 +64,64 @@ const MODIFIER_NAMES: [&str; 12] = [
     "fn",
 ];
 
+/// What posted messages cannot do, refused as a whole before anything is
+/// posted (F-17): a bare move (the pointer never moves here, so the action
+/// would report ok and do nothing), a drag (no WM_MOUSEMOVE is posted, so
+/// the button would go down and up in the same place), a second press of a
+/// button in one action (a double click: Windows makes WM_LBUTTONDBLCLK
+/// only from real input, never from posted messages) and a button still
+/// down at the end (a hold: it would stay down). Each needs drive mode.
+/// A move back to the point where the button went down is not a drag: a
+/// stop letting go of a held button does exactly that.
+fn validate(events: &[PlannedEvent]) -> Result<(), String> {
+    let mut at: Option<(f64, f64)> = None;
+    let mut down_at: Option<(f64, f64)> = None;
+    let mut pressed: Vec<Button> = Vec::new();
+    let mut held: Vec<Button> = Vec::new();
+    let mut acts = false; // anything but a move or a sleep
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => {
+                if down_at.is_some_and(|p| p != (*x, *y)) {
+                    return Err("bad_command: dragging needs drive mode on Windows".into());
+                }
+                at = Some((*x, *y));
+            }
+            PlannedEvent::MouseDown { button } => {
+                acts = true;
+                if pressed.contains(button) {
+                    return Err("bad_command: a double click needs drive mode on Windows".into());
+                }
+                pressed.push(*button);
+                held.push(*button);
+                down_at = at;
+            }
+            PlannedEvent::MouseUp { button } => {
+                acts = true;
+                held.retain(|b| b != button);
+                if held.is_empty() {
+                    down_at = None;
+                }
+            }
+            PlannedEvent::Sleep { .. } => {}
+            _ => acts = true,
+        }
+    }
+    if !held.is_empty() {
+        return Err("bad_command: holding the mouse button needs drive mode on Windows".into());
+    }
+    if !acts && at.is_some() {
+        return Err("bad_command: moving the pointer needs drive mode on Windows".into());
+    }
+    Ok(())
+}
+
 /// The messages for planned events. Mouse events need a point first (every
-/// planned click starts with a move); modifier keys are refused.
+/// planned click starts with a move); modifier keys are refused. The whole
+/// action is validated first ([`validate`]), so a refused action posts
+/// nothing at all.
 pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
+    validate(events)?;
     let mut out = Vec::new();
     let mut at: Option<(f64, f64)> = None;
     let mut buttons = 0usize;
@@ -219,6 +274,32 @@ mod tests {
             }
         );
         assert_eq!(m[5], Msg::Char { unit: ';' as u16 });
+    }
+
+    #[test]
+    fn drag_move_double_click_and_hold_are_refused_before_anything_is_posted() {
+        // Posted messages cannot do these: a move posts nothing, a drag
+        // posts no WM_MOUSEMOVE (the button would go down and up in one
+        // place), a double click gets no WM_LBUTTONDBLCLK, and a held
+        // button would stay down. All of them need drive mode (F-17).
+        let at = |x: f64, y: f64| PlannedEvent::MouseMove { x, y };
+        let down = PlannedEvent::MouseDown { button: Button::Left };
+        let up = PlannedEvent::MouseUp { button: Button::Left };
+        for (name, ev) in [
+            ("drag", vec![at(10.0, 10.0), down.clone(), at(50.0, 10.0), up.clone()]),
+            ("move", vec![at(10.0, 10.0)]),
+            ("double click", vec![at(10.0, 10.0), down.clone(), up.clone(), down.clone(), up.clone()]),
+            ("hold", vec![at(10.0, 10.0), down.clone()]),
+        ] {
+            let err = messages(&ev).unwrap_err();
+            assert!(err.starts_with("bad_command:") && err.contains("drive mode"), "{name}: {err}");
+        }
+        // A plain click, a scroll (its move only anchors the wheel) and a
+        // move back to the point where the button went down (a stop
+        // letting go) are not refused.
+        assert!(messages(&[at(10.0, 10.0), down.clone(), up.clone()]).is_ok());
+        assert!(messages(&[at(10.0, 10.0), PlannedEvent::Scroll { dx: 0, dy: -1 }]).is_ok());
+        assert!(messages(&[at(10.0, 10.0), down.clone(), at(10.0, 10.0), up.clone()]).is_ok());
     }
 
     #[test]
