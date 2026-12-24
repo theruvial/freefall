@@ -1484,3 +1484,45 @@ def test_match_ax_knows_the_windows_and_linux_role_names(target, role):
         dict(at, id="wanted", role=role, title=name, y=50),
     ]
     assert match_ax(target, candidates)[0]["id"] == "wanted"
+
+
+@pytest.mark.parametrize("site", ["live", "planner"])
+@pytest.mark.parametrize(
+    ("base", "start", "tls"),
+    [
+        ("http://127.0.0.1:8000/v1", "ws://127.0.0.1:8000/v1/realtime?", False),
+        ("http://localhost:8000/v1", "ws://localhost:8000/v1/realtime?", False),
+        ("https://api.openai.com/v1", "wss://api.openai.com/v1/realtime?", True),
+        # A remote cleartext address never becomes ws://: the key would go out unencrypted.
+        ("http://gpu.example/v1", "http://gpu.example/v1/realtime?", True),
+    ],
+)
+def test_openai_realtime_uses_ws_only_for_a_loopback_http_address(monkeypatch, site, base, start, tls):
+    """Audit F-35."""
+    import asyncio
+
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def connect(url, **kwargs):
+        seen.update(kwargs, url=url)
+        raise Stop
+
+    monkeypatch.setattr("freefall.live.openai.connect", connect)
+    monkeypatch.setattr("freefall.providers.openai_realtime.connect", connect)
+
+    async def run():
+        if site == "live":
+            await OpenAIRealtimeBackend(api_key="k", base_url=base).connect("sys", [])
+        else:
+            from freefall.providers.openai_realtime import OpenAIRealtime
+
+            async for _ in OpenAIRealtime(api_key="k", base_url=base).stream([]):
+                pass
+
+    with pytest.raises(Stop):
+        asyncio.run(run())
+    assert seen["url"].startswith(start)
+    assert (seen.get("ssl") is not None) is tls

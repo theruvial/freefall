@@ -151,6 +151,15 @@ def ws_proxy(url: str) -> bool | None:
     return None if _is_loopback(urlsplit(url).hostname) else True
 
 
+def websocket_url(base_url: str) -> str:
+    """`base_url` with its WebSocket scheme: https:// is wss://, and http:// is
+    ws:// only for a loopback host. A remote http:// address is left as it is,
+    so no key goes to it in cleartext (audit F-35)."""
+    if base_url.startswith("http://") and _is_loopback(urlsplit(base_url).hostname):
+        return "ws://" + base_url.removeprefix("http://")
+    return base_url.replace("https://", "wss://", 1)
+
+
 def check_base_url(vendor: str, url: str) -> None:
     """Raise ValueError for a provider URL that would leak keys or screenshots.
 
