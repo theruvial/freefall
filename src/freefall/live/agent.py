@@ -126,6 +126,15 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+# F-25: a find ref is checked against the frame it came from before an act
+# uses it. The area compared is a REF_AREA_PX square centred on the ref's
+# point; the ref is stale when more than REF_CHANGED_FRACTION of its pixels
+# differ by more than REF_PIXEL_LEVEL gray levels (the per-pixel level
+# `diff_box` uses). A quarter of the area is far above JPEG re-encode noise
+# on an unchanged screen, and far below any repaint of the element itself.
+REF_AREA_PX = 96
+REF_PIXEL_LEVEL = 24
+REF_CHANGED_FRACTION = 0.25
 
 
 @dataclass
@@ -292,6 +301,8 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        # The frame each ref was found on (F-25), by ref key.
+        self.ref_frames: dict[str, Frame | None] = {}
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -632,7 +643,38 @@ class LiveAgent:
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
         self.refs[key] = found
+        self.ref_frames[key] = self.s.ring.newest()
         return key
+
+    def _ref_area_changed(self, key: str, found: Found) -> bool:
+        """True when the screen around a ref's point changed since the frame
+        the ref came from (F-25). No frame on either side, the same frame, or
+        an unreadable one: cannot tell, so the ref stands."""
+        old = self.ref_frames.get(key)
+        new = self.s.ring.newest()
+        if old is None or new is None or old is new:
+            return False
+        try:
+            with Image.open(BytesIO(old.jpeg)) as im:
+                a = im.convert("L")
+            with Image.open(BytesIO(new.jpeg)) as im:
+                b = im.convert("L")
+        except Exception:
+            return False
+        if a.size != b.size:
+            return True
+        half = REF_AREA_PX // 2
+        box = (
+            max(0, found.x - half),
+            max(0, found.y - half),
+            min(a.width, found.x + half),
+            min(a.height, found.y + half),
+        )
+        if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+            return False
+        d = ImageChops.difference(a.crop(box), b.crop(box))
+        hot = sum(1 for v in d.tobytes() if v > REF_PIXEL_LEVEL)
+        return hot / ((box[2] - box[0]) * (box[3] - box[1])) > REF_CHANGED_FRACTION
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self.resolver.find(target, wait_s=0.6)
@@ -670,6 +712,8 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                    if self._ref_area_changed(m.group(3), f):
+                        return None, f"the screen around @{m.group(3)} changed since it was found; find it again"
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])

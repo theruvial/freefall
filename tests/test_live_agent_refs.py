@@ -24,6 +24,16 @@ def _jpeg(w: int = 1280, h: int = 831) -> bytes:
     return buf.getvalue()
 
 
+def _jpeg_with(box: tuple[int, int, int, int], w: int = 1280, h: int = 831) -> bytes:
+    img = Image.new("RGB", (w, h), "black")
+    from PIL import ImageDraw
+
+    ImageDraw.Draw(img).rectangle(box, fill="white")
+    buf = BytesIO()
+    img.save(buf, "JPEG")
+    return buf.getvalue()
+
+
 def _session() -> Session:
     cfg = Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture")
     s = Session(cfg)
@@ -105,6 +115,61 @@ def test_point_resolves_target_refs():
             resolved, err = await a._resolve_line('point "see @t1"')
             assert err is None, err
             assert resolved == 'point "see @t1"'
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_ref_refused_after_the_area_around_it_changed():
+    # F-25: a ref remembers its frame; once the screen around its point has
+    # changed, acting on the stale coordinates is refused.
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            found = await a.tool_find("Search button")
+            # A new frame where the button's area (centre 1200, 568) is repainted.
+            s.ring.push(Frame(_jpeg_with((1150, 520, 1250, 620)), 1280, 831, s.clock.now()))
+            resolved, err = await a._resolve_line(f"click @{found['ref']}")
+            assert resolved is None
+            assert err is not None and "find it again" in err, err
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_ref_survives_an_unchanged_new_frame():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            found = await a.tool_find("Search button")
+            s.ring.push(Frame(_jpeg(), 1280, 831, s.clock.now()))
+            resolved, err = await a._resolve_line(f"click @{found['ref']}")
+            assert err is None, err
+            assert resolved == "click 1200 568"
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_ref_survives_a_change_elsewhere():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            found = await a.tool_find("Search button")
+            # A new frame changed only in the far corner, away from the ref.
+            s.ring.push(Frame(_jpeg_with((0, 0, 120, 120)), 1280, 831, s.clock.now()))
+            resolved, err = await a._resolve_line(f"click @{found['ref']}")
+            assert err is None, err
+            assert resolved == "click 1200 568"
         finally:
             await s.live_stop()
 
