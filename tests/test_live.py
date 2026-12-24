@@ -1407,3 +1407,55 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize("pump", ["_audio", "_frames"])
+def test_a_failed_send_is_recorded_and_the_pump_keeps_sending(monkeypatch, pump):
+    """A send during a reconnect raises; Live must not go deaf or blind (audit F-10)."""
+    import asyncio
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from freefall.capture.ring import FrameRing
+    from freefall.live import agent as agent_mod
+    from freefall.types import Frame
+
+    monkeypatch.setattr(agent_mod, "SEND_RETRY_S", 0.01, raising=False)
+
+    async def run():
+        sent, attempts, delivered = [], [], asyncio.Event()
+
+        async def send(item, *args):
+            attempts.append(item)
+            if len(attempts) == 1:
+                raise ConnectionError("socket is reconnecting")
+            sent.append(item)
+            delivered.set()
+            return True
+
+        buf = BytesIO()
+        Image.new("RGB", (64, 64), "white").save(buf, "JPEG")
+        ring = FrameRing()
+        ring.push(Frame(buf.getvalue(), 64, 64, 0.0))
+        live = agent_mod.LiveAgent(
+            SimpleNamespace(ring=ring, clock=SimpleNamespace(now=lambda: 0.0)),
+            SimpleNamespace(send_audio=send, send_frame=send, max_fps=20.0, idle_s=0.0, prefers_crops=False),
+            None,
+            None,
+        )
+        live.audio_q.put_nowait(bytes(480))
+        live.audio_q.put_nowait(bytes(480))
+        task = asyncio.create_task(getattr(live, pump)())
+        try:
+            await asyncio.wait_for(delivered.wait(), 3)
+            assert not task.done()
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        return live.metrics.errors
+
+    errors = asyncio.run(run())
+    assert len(errors) == 1 and "ConnectionError" in errors[0]

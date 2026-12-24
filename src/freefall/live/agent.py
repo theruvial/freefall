@@ -144,6 +144,11 @@ class LiveMetrics:
     speech_events: list[tuple[float, bool]] = field(default_factory=list)
 
 
+# The pause after a failed send to the Live model, so a socket that is down for
+# a while (a reconnect takes seconds) is not retried in a tight loop.
+SEND_RETRY_S = 0.5
+
+
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     """Cheap energy check on PCM16LE (RMS over full scale)."""
     import array
@@ -361,7 +366,19 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            try:
+                await self.backend.send_audio(pcm, 24000)
+            except Exception as exc:  # this chunk is lost; the next one is tried
+                await self._send_failed("audio", exc)
+
+    async def _send_failed(self, what: str, exc: Exception) -> None:
+        """Record a failed send (a socket mid-reconnect raises) and pause, so
+        the pump goes on without spinning. A repeat of the last error is not
+        recorded again. A cancel is never caught here (audit F-10)."""
+        entry = f"{what} send: {type(exc).__name__}: {exc}"[:200]
+        if self.metrics.errors[-1:] != [entry]:
+            self.metrics.errors.append(entry)
+        await asyncio.sleep(SEND_RETRY_S)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -394,13 +411,16 @@ class LiveAgent:
                 # never resend it as if it were the screen now.
                 held = getattr(self.s, "frames_held", None) is not None or (f is not None and self.frame_held(f))
                 if f is not None and prev is not None and idle > self.keepalive_s and not held:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    try:
+                        await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    except Exception as exc:
+                        await self._send_failed("frame", exc)
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
-            last_seq = f.seq
+            sent_seq, last_seq = last_seq, f.seq
             if self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
@@ -417,7 +437,13 @@ class LiveAgent:
             if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            try:
+                sent = await self.backend.send_frame(send, note)
+            except Exception as exc:
+                last_seq = sent_seq  # not on the model's side: try again
+                await self._send_failed("frame", exc)
+                continue
+            if sent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
