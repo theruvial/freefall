@@ -27,6 +27,11 @@ public struct SessionConfig {
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
+    /// Private mode with no app picked: the session must not connect, answer
+    /// AX queries or publish state (audit F-19). Capture refuses a frame
+    /// then too, but `guardsFrames` is false without a target, so AX answers
+    /// and state would still read the frontmost app.
+    public var privateWithoutApp: Bool { captureMode == .app && (targetApp ?? "").isEmpty }
     public var captureEnabled = true
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
@@ -272,6 +277,13 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        // Private mode with no app picked shares nothing, so there is no
+        // session: never connect (audit F-19; the Mac CLI refuses the same
+        // setup in Connect.swift).
+        if config.privateWithoutApp {
+            events.disconnected(Self.privateNeedsApp)
+            return
+        }
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
@@ -393,6 +405,8 @@ public final class ClientSession {
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+
+    public static let privateNeedsApp = "Private mode: no app picked, so nothing was shared. Pick an app in Settings > Privacy."
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
@@ -646,6 +660,13 @@ public final class ClientSession {
     }
 
     func answerAX(_ q: AXQuery) {
+        // Private mode with no app picked answers nothing (audit F-19):
+        // without a target the query would read the frontmost app. The
+        // empty result is the answer: no app, no elements.
+        if config.privateWithoutApp {
+            send(EventType.axResult, AXResult(queryID: q.query_id, app: nil, elements: [], windows: [], frame: nil))
+            return
+        }
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
@@ -835,6 +856,9 @@ public final class ClientSession {
 
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
+        // Private mode with no app picked publishes nothing (audit F-19):
+        // the focus read below would name the frontmost app.
+        guard !config.privateWithoutApp else { return }
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
