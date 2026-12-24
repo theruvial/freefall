@@ -72,8 +72,15 @@ def test_addressed_to_agent_follows_imperative_words():
 
 def test_other_predicates_have_fixed_answers():
     replan = Question("needs_replan", "predicate", "Did the screen change?")
+    assert decide(replan)[0].probability == 0.1
+
+
+def test_predicates_it_cannot_judge_get_no_probability():
+    # F-08: the offline decider cannot judge "is it done", so it must not
+    # invent a coin-flip 0.5 (which the done check read as a pass). No
+    # probability means the run ends unverified and Live check cannot tell.
     other = Question("step_done", "predicate", "Is it done?")
-    assert [a.probability for a in decide(replan, other)] == [0.1, 0.5]
+    assert decide(other)[0].probability is None
 
 
 def test_choice_prefers_the_option_sharing_most_words():

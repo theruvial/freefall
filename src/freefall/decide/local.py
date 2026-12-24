@@ -315,8 +315,11 @@ class LocalDecider:
                     a.probability = 0.85 if imperative(text) else 0.3
                 elif q.name == "needs_replan":
                     a.probability = 0.1
-                else:
-                    a.probability = 0.5
+                # Any other predicate ("is it done", Live's "check") cannot be
+                # judged offline: leave the probability unset instead of
+                # inventing 0.5, which callers read as a pass. No probability
+                # ends a run as unverified and makes Live check say it could
+                # not tell (F-08).
             elif q.kind == "choice":
                 opts = q.options or []
                 words = set(re.findall(r"\w+", text.lower()))
