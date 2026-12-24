@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
-use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
+use crate::privacy::{AxNode, AxTree, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
@@ -103,15 +103,20 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    /// The next tree reads report a cut-short read while this is set.
+    pub cut_short: Rc<RefCell<bool>>,
 }
 
 impl Accessibility for FakeAccessibility {
-    fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+    fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<AxTree, String> {
         self.reads.borrow_mut().push(target);
         if let Some(e) = self.fail.borrow().clone() {
             return Err(e);
         }
-        Ok(self.tree.borrow().clone())
+        Ok(AxTree {
+            roots: self.tree.borrow().clone(),
+            cut_short: *self.cut_short.borrow(),
+        })
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
@@ -207,6 +212,7 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    pub ax_cut_short: Rc<RefCell<bool>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -240,6 +246,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         ax_fail: ax.fail.clone(),
+        ax_cut_short: ax.cut_short.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

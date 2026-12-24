@@ -981,6 +981,18 @@ impl Input for OffTargetInput {
 fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (mut backends, h) = fakes::backends(Some(APP));
+    // A focused plain field: where typing lands is known (F-16), so the
+    // type and Return commands below reach the input layer, whose refusal
+    // is what this test is about.
+    *h.tree.borrow_mut() = vec![AxNode {
+        role: "field".into(),
+        title: Some("Search".into()),
+        enabled: true,
+        focused: true,
+        owner: Some(APP),
+        rect: [0, 0, 100, 30],
+        ..Default::default()
+    }];
     backends.input = Box::new(OffTargetInput {
         inner: backends.input,
         error,
@@ -1311,6 +1323,22 @@ fn a_focus_read_that_fails_counts_as_a_password_field() {
         let r = command(&mut brain, &mut c, json!([bg(&format!("c{i}"), line)]));
         assert_eq!(r[0]["error"], json!("secure_field"), "{line}: {r:?}");
     }
+    assert_eq!(h.posted.borrow().len(), before, "nothing posted");
+    let r = command(&mut brain, &mut c, json!([yes("y1", "type \"hunter2\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(h.posted.borrow().len() > before);
+}
+
+/// F-16: a cut-short focus read proves nothing about where the keys land,
+/// so it counts as a password field even when a plain field has focus.
+#[test]
+fn a_cut_short_focus_read_counts_as_a_password_field() {
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    h.tree.borrow_mut()[0].focused = true; // the User field: typing there is fine
+    *h.ax_cut_short.borrow_mut() = true;
+    let before = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, json!([bg("c1", "type \"hunter2\"")]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
     assert_eq!(h.posted.borrow().len(), before, "nothing posted");
     let r = command(&mut brain, &mut c, json!([yes("y1", "type \"hunter2\"")]));
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");

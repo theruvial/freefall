@@ -14,7 +14,7 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::privacy::{AxTree, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
@@ -76,6 +76,9 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// The last tree read was cut short (a node or depth limit, an
+    /// unreadable window or element): reported on the tree (F-16).
+    cut_short: bool,
 }
 
 impl WinAx {
@@ -102,6 +105,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                cut_short: false,
             })
         }
     }
@@ -143,20 +147,35 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
-                for i in 0..n {
-                    if self.store.len() >= MAX_NODES {
-                        break;
+            if depth < MAX_DEPTH && self.store.len() < MAX_NODES {
+                match e.GetCachedChildren() {
+                    Ok(children) => {
+                        let n = children.Length().unwrap_or(0);
+                        for i in 0..n {
+                            if self.store.len() >= MAX_NODES {
+                                self.cut_short = true;
+                                break;
+                            }
+                            match children.GetElement(i) {
+                                Ok(c) => {
+                                    let child = self.read(&c, under_password || is_password, depth + 1)?;
+                                    out.children.push(child);
+                                }
+                                // An element that cannot be read: the
+                                // tree is cut short here (F-16).
+                                Err(_) => self.cut_short = true,
+                            }
+                        }
                     }
-                    if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
-                        out.children.push(child);
-                    }
+                    // This element's children could not be read at all.
+                    Err(_) => self.cut_short = true,
                 }
+            } else if let Ok(children) = e.GetCachedChildren()
+                && children.Length().unwrap_or(0) > 0
+            {
+                // A limit stopped the read before this element's children:
+                // there was more to read (F-16).
+                self.cut_short = true;
             }
             Ok(out)
         }
@@ -199,9 +218,10 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
-    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<AxTree, String> {
         self.store.clear();
         self.last.clear();
+        self.cut_short = false;
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
@@ -224,7 +244,12 @@ impl Accessibility for WinAx {
             // SAFETY: a window of the target, checked just above.
             let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
-                Err(_) => continue, // closed between the list and the read
+                Err(_) => {
+                    // Closed between the list and the read, or unreadable:
+                    // the tree is cut short (F-16).
+                    self.cut_short = true;
+                    continue;
+                }
             };
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
@@ -238,7 +263,10 @@ impl Accessibility for WinAx {
             }
         }
         let start = probe::memo_start_time();
-        Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+        Ok(AxTree {
+            roots: self.last.iter().map(|e| uia::to_ax(e, &start)).collect(),
+            cut_short: self.cut_short,
+        })
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

@@ -304,7 +304,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 mod linux {
     use super::*;
     use freefall_client_core::backend::{Accessibility, AxAction, Input};
-    use freefall_client_core::privacy::{AxNode, ProcessProbe};
+    use freefall_client_core::privacy::{AxTree, ProcessProbe};
     use freefall_client_core::protocol::AxElement;
 
     use crate::display::{self, DisplayServer};
@@ -444,8 +444,8 @@ mod linux {
     struct NoAccessibility;
 
     impl Accessibility for NoAccessibility {
-        fn tree(&mut self, _t: TargetBinding, _r: [f64; 4], _f: [u32; 2]) -> Result<Vec<AxNode>, String> {
-            Ok(Vec::new())
+        fn tree(&mut self, _t: TargetBinding, _r: [f64; 4], _f: [u32; 2]) -> Result<AxTree, String> {
+            Ok(AxTree::default())
         }
         fn act(&mut self, _t: TargetBinding, _e: &AxElement, _a: &AxAction) -> Result<&'static str, String> {
             Err("no_target_app".into())

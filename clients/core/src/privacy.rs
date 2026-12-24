@@ -525,22 +525,66 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     (table, truncated)
 }
 
+/// A target's accessibility tree as a backend read it, with whether the
+/// read was cut short: a node or depth limit was hit, or a window or an
+/// element of the target could not be read. A cut-short tree cannot prove
+/// where typing lands, so [`types_into_secure`] counts it as a password
+/// field (F-16).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AxTree {
+    pub roots: Vec<AxNode>,
+    pub cut_short: bool,
+}
+
 /// Whether typing would land in a password field of the bound target: one
 /// that has keyboard focus, or the one under `clicked` (the last click, in
 /// the frame pixels the tree was read in). Only roles, frames and focus are
 /// read; other processes' nodes are skipped.
-pub fn types_into_secure(roots: &[AxNode], binding: TargetBinding, clicked: Option<(i64, i64)>) -> bool {
-    fn walk(n: &AxNode, binding: TargetBinding, clicked: Option<(i64, i64)>) -> bool {
+///
+/// Fails closed (F-16): a cut-short tree counts, and so does a tree where
+/// nothing has focus and the last click did not land on a known text
+/// field — where the keys would land is not known. Typing by element id
+/// never comes here, and a click on a known field or a focused element is
+/// what proves the landing place.
+pub fn types_into_secure(tree: &AxTree, binding: TargetBinding, clicked: Option<(i64, i64)>) -> bool {
+    if tree.cut_short {
+        return true;
+    }
+    let mut focus_known = false;
+    let mut click_known = false;
+    fn walk(
+        n: &AxNode,
+        binding: TargetBinding,
+        clicked: Option<(i64, i64)>,
+        focus_known: &mut bool,
+        click_known: &mut bool,
+    ) -> bool {
         if n.owner != Some(binding) {
             return false;
         }
-        if n.secure {
-            let [x, y, w, h] = n.rect;
-            return n.focused || clicked.is_some_and(|(cx, cy)| cx >= x && cy >= y && cx < x + w && cy < y + h);
+        if n.focused {
+            *focus_known = true;
         }
-        n.children.iter().any(|c| walk(c, binding, clicked))
+        let inside = |rect: [i64; 4]| {
+            let [x, y, w, h] = rect;
+            clicked.is_some_and(|(cx, cy)| cx >= x && cy >= y && cx < x + w && cy < y + h)
+        };
+        if n.secure {
+            if n.focused || inside(n.rect) {
+                return true;
+            }
+        } else if n.role == "field" && inside(n.rect) {
+            *click_known = true;
+        }
+        n.children
+            .iter()
+            .any(|c| walk(c, binding, clicked, focus_known, click_known))
     }
-    roots.iter().any(|r| walk(r, binding, clicked))
+    let secure = tree
+        .roots
+        .iter()
+        .any(|r| walk(r, binding, clicked, &mut focus_known, &mut click_known));
+    secure || !(focus_known || click_known)
 }
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
@@ -798,23 +842,57 @@ mod tests {
         user.focused = true;
         window.children = vec![user, password, foreign];
         let roots = [window];
-        assert!(!types_into_secure(&roots, APP, None), "a focused plain field");
+        let tree = |roots: &[AxNode]| AxTree {
+            roots: roots.to_vec(),
+            cut_short: false,
+        };
+        assert!(!types_into_secure(&tree(&roots), APP, None), "a focused plain field");
         assert!(
-            types_into_secure(&roots, APP, Some((20, 55))),
+            types_into_secure(&tree(&roots), APP, Some((20, 55))),
             "clicked into the password field"
         );
         assert!(
-            !types_into_secure(&roots, APP, Some((20, 25))),
+            !types_into_secure(&tree(&roots), APP, Some((20, 25))),
             "clicked into the user field"
         );
         assert!(
-            !types_into_secure(&roots, APP, Some((20, 205))),
+            !types_into_secure(&tree(&roots), APP, Some((20, 205))),
             "another app's field is never read"
         );
         let mut focused = roots.clone();
         focused[0].children[1].focused = true;
-        assert!(types_into_secure(&focused, APP, None), "the password field has focus");
-        assert!(types_into_secure(&focused, APP, Some((20, 25))));
+        assert!(types_into_secure(&tree(&focused), APP, None), "the password field has focus");
+        assert!(types_into_secure(&tree(&focused), APP, Some((20, 25))));
+    }
+
+    #[test]
+    fn typing_counts_as_a_password_field_when_the_landing_place_is_unknown() {
+        // F-16: nothing in the tree has focus and the last click did not
+        // land on a known text field, or the read was cut short: where
+        // the keys would land is not known, so it counts as secure.
+        let mut window = node("window", "Sign in", APP, [0, 0, 400, 300]);
+        let mut password = node("field", "Password", APP, [10, 50, 200, 20]);
+        password.secure = true;
+        window.children = vec![node("field", "User", APP, [10, 20, 200, 20]), password];
+        let tree = AxTree {
+            roots: vec![window],
+            cut_short: false,
+        };
+        assert!(types_into_secure(&tree, APP, None), "no focus, no click");
+        assert!(
+            types_into_secure(&tree, APP, Some((20, 205))),
+            "a click outside any field proves nothing"
+        );
+        assert!(
+            !types_into_secure(&tree, APP, Some((20, 25))),
+            "a click on the user field is a known landing place"
+        );
+        let mut focused = tree.clone();
+        focused.roots[0].children[0].focused = true;
+        assert!(!types_into_secure(&focused, APP, None), "a focused plain field is known");
+        let mut cut = focused.clone();
+        cut.cut_short = true;
+        assert!(types_into_secure(&cut, APP, None), "a cut-short tree proves nothing");
     }
 
     #[test]

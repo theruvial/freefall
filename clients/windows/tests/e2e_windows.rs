@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
-use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{self, AxNode, AxTree, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
 use freefall_client_core::safety::{Decision, InputArbiter};
 use freefall_client_core::transport::WsTransport;
@@ -129,12 +129,12 @@ fn fixture() -> Fixture {
 /// Records every tree the real backend returns.
 struct RecordingAx {
     inner: Box<dyn Accessibility>,
-    trees: Rc<RefCell<Vec<Vec<AxNode>>>>,
+    trees: Rc<RefCell<Vec<AxTree>>>,
     reads: Rc<RefCell<Vec<TargetBinding>>>,
 }
 
 impl Accessibility for RecordingAx {
-    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<AxTree, String> {
         self.reads.borrow_mut().push(target);
         let t = self.inner.tree(target, region, frame)?;
         self.trees.borrow_mut().push(t.clone());
@@ -236,7 +236,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     let (owner, w, h) = *frames.borrow().last().unwrap();
     assert_eq!(owner, Some(target), "Private-mode frames come from the target only");
     let tree = trees.borrow().last().unwrap().clone();
-    let (table, _) = privacy::element_table(&tree, target, [w, h]);
+    let (table, _) = privacy::element_table(&tree.roots, target, [w, h]);
     let field = table
         .iter()
         .find(|e| e.role == "field")
@@ -303,7 +303,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
     for t in trees.borrow().iter() {
-        values(t, &mut seen);
+        values(&t.roots, &mut seen);
     }
     assert!(
         !seen.iter().any(|v| v.contains(SECRET)),

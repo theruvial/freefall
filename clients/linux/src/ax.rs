@@ -3,7 +3,7 @@
 //! EditableText). Generic over the D-Bus seam so it is tested on any OS.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, ProcessProbe, SECURE_ROLE, TargetBinding};
+use freefall_client_core::privacy::{AxTree, ProcessProbe, SECURE_ROLE, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
 use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
@@ -28,11 +28,11 @@ impl<S: Source> AtspiAx<S> {
 }
 
 impl<S: Source> Accessibility for AtspiAx<S> {
-    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<AxTree, String> {
+        let (roots, listed, cut_short) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
         self.listed = listed;
         self.last_target = Some(target);
-        Ok(roots)
+        Ok(AxTree { roots, cut_short })
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -78,7 +78,7 @@ mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
         let region = [100.0, 100.0, 400.0, 300.0];
-        let roots = ax.tree(target, region, [400, 300]).unwrap();
+        let roots = ax.tree(target, region, [400, 300]).unwrap().roots;
         let (table, _) = element_table(&roots, target, [400, 300]);
         let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap().clone();
         let name = table

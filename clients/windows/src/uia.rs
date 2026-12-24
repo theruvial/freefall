@@ -561,9 +561,19 @@ mod tests {
         window.children[0].native_window = 0x1234;
         window.children[1].native_window = 0x5678;
         let start = |pid: u32| (pid == 10).then_some(99);
-        let typing_secure =
-            |w: &UiaElement| freefall_client_core::privacy::types_into_secure(&[to_ax(w, &start)], me, None);
-        assert!(!typing_secure(&window));
+        let typing_secure = |w: &UiaElement| {
+            freefall_client_core::privacy::types_into_secure(
+                &freefall_client_core::privacy::AxTree {
+                    roots: vec![to_ax(w, &start)],
+                    cut_short: false,
+                },
+                me,
+                None,
+            )
+        };
+        // F-16: with no focus read anywhere, where typing lands is
+        // unknown, so it counts as a password field until a focus is read.
+        assert!(typing_secure(&window), "no focus read: the landing place is unknown");
         let mut plain = window.clone();
         mark_focus_window(&mut plain, 0x5678);
         assert!(!typing_secure(&plain), "the Name field has focus");

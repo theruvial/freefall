@@ -418,7 +418,7 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+        let (elements, truncated) = privacy::element_table(&tree.roots, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {
@@ -511,7 +511,7 @@ impl<T: Transport> Client<T> {
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        (privacy::element_table(&tree.roots, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
                 };
@@ -678,9 +678,11 @@ impl<T: Transport> Client<T> {
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
-    /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// to read it for counts as a password field, and so does a cut-short
+    /// tree or one where nothing has focus and the last click landed on no
+    /// known field (F-16). Without a target nothing is read (no other
+    /// app's tree): Background needs a target, and this client refuses
+    /// Drive, so it counts as one too.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
@@ -785,7 +787,7 @@ impl<T: Transport> Client<T> {
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
+        let (now, _) = privacy::element_table(&tree.roots, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
                 && (

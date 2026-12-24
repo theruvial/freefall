@@ -263,6 +263,9 @@ struct Walk<'a> {
     frame: [u32; 2],
     nodes: usize,
     listed: Vec<Listed>,
+    /// The walk was cut short (a node or depth limit, an unreadable
+    /// object or child list): reported on the tree (F-16).
+    cut_short: bool,
 }
 
 impl Walk<'_> {
@@ -281,10 +284,19 @@ impl Walk<'_> {
 
     fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+            // There was more to read: the tree is cut short (F-16).
+            self.cut_short = true;
             return None;
         }
         self.nodes += 1;
-        let info = self.src.info(obj).ok()?;
+        let info = match self.src.info(obj) {
+            Ok(info) => info,
+            Err(_) => {
+                // An object that cannot be read: cut short (F-16).
+                self.cut_short = true;
+                return None;
+            }
+        };
         // The application root has no SHOWING state; below it, hidden
         // subtrees (other tabs, closed menus) are skipped.
         if depth > 0 && !has_state(&info.states, state::SHOWING) {
@@ -338,7 +350,15 @@ impl Walk<'_> {
             rect,
             obj: obj.clone(),
         });
-        for child in self.src.children(obj).unwrap_or_default() {
+        let children = match self.src.children(obj) {
+            Ok(children) => children,
+            Err(_) => {
+                // The children could not be listed: cut short (F-16).
+                self.cut_short = true;
+                Vec::new()
+            }
+        };
+        for child in children {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }
@@ -358,7 +378,7 @@ pub fn read_tree(
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
-) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
+) -> Result<(Vec<AxNode>, Vec<Listed>, bool), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
     let mut w = Walk {
@@ -370,6 +390,7 @@ pub fn read_tree(
         frame,
         nodes: 0,
         listed: Vec::new(),
+        cut_short: false,
     };
     let mut roots = Vec::new();
     for app in &apps {
@@ -377,7 +398,7 @@ pub fn read_tree(
             roots.push(to_ax(&a, target));
         }
     }
-    Ok((roots, w.listed))
+    Ok((roots, w.listed, w.cut_short))
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -758,7 +779,7 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -807,20 +828,33 @@ pub mod tests {
         assert_eq!(pw.obj, obj(":1.5", "/pw"));
         let wire = serde_json::to_string(&table).unwrap();
         assert!(!wire.contains("hunter2") && !wire.contains("Password") && !wire.contains("inner"));
-        // Not focused yet: typing lands nowhere secure; a click on it does.
-        use freefall_client_core::privacy::types_into_secure;
-        assert!(!types_into_secure(&roots, target, None));
-        assert!(types_into_secure(&roots, target, Some((30, 100))));
+        // Not focused yet: where typing lands is unknown, so it counts as
+        // a password field (F-16); a click on the password field counts
+        // too, and a click in the Name field is a known landing place.
+        use freefall_client_core::privacy::{AxTree, types_into_secure};
+        let tree = AxTree {
+            roots,
+            cut_short: false,
+        };
+        assert!(types_into_secure(&tree, target, None));
+        assert!(types_into_secure(&tree, target, Some((30, 100))));
         assert!(
-            !types_into_secure(&roots, target, Some((30, 30))),
+            !types_into_secure(&tree, target, Some((30, 30))),
             "a click in the Name field"
         );
 
         // STATE_FOCUSED on the password field: typing lands there.
         let mut bus = FakeBus::fixture();
         bus.nodes.get_mut(&obj(":1.5", "/pw")).unwrap().0.states[0] |= 1 << state::FOCUSED;
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
-        assert!(types_into_secure(&roots, target, None));
+        let (roots, _, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        assert!(types_into_secure(
+            &AxTree {
+                roots,
+                cut_short: false
+            },
+            target,
+            None
+        ));
         assert!(bus.text_reads.iter().all(|o| o.path != "/pw"), "still never read");
 
         // A reused pid (other start time) reads nothing at all.
@@ -829,7 +863,7 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed, _) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 
@@ -871,7 +905,7 @@ pub mod tests {
             .push(obj(":1.5", "/dlg"));
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);
         let dialog = |t: &str| {
             table
