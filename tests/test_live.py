@@ -1459,3 +1459,28 @@ def test_a_failed_send_is_recorded_and_the_pump_keeps_sending(monkeypatch, pump)
 
     errors = asyncio.run(run())
     assert len(errors) == 1 and "ConnectionError" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("target", "role"),
+    [
+        ("Name field", "field"),
+        ("Name box", "combobox"),
+        ("Name field", "document"),
+        ("password field", "password"),
+        ("Send button", "button"),
+        ("Help link", "link"),
+        ("Terms checkbox", "checkbox"),
+        ("Home tab", "tab"),
+        ("File menu", "menuitem"),
+    ],
+)
+def test_match_ax_knows_the_windows_and_linux_role_names(target, role):
+    """Audit F-31: a match of the asked kind beats other things with the name."""
+    name = target.rsplit(" ", 1)[0]
+    at = dict(x=10, w=80, h=20)
+    candidates = [
+        dict(at, id="other", role="group", title=name, y=10),
+        dict(at, id="wanted", role=role, title=name, y=50),
+    ]
+    assert match_ax(target, candidates)[0]["id"] == "wanted"
