@@ -8,8 +8,8 @@ use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
@@ -31,21 +31,20 @@ impl Drop for Process {
     }
 }
 
-fn open(pid: u32) -> Option<Process> {
+fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Process> {
     if pid == 0 {
         return None;
     }
-    // SAFETY: query access plus SYNCHRONIZE (to tell a live process from an
-    // exited one); the handle is owned by Process.
-    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) }
-        .ok()
-        .map(Process)
+    // SAFETY: the callers ask for query access, with SYNCHRONIZE only where
+    // they wait on the process; the handle is owned by Process.
+    unsafe { OpenProcess(access, false, pid) }.ok().map(Process)
 }
 
 /// The creation time of a running process (FILETIME ticks), None when the
 /// pid is gone, has exited, or cannot be opened.
 pub fn start_time(pid: u32) -> Option<u64> {
-    let p = open(pid)?;
+    // SYNCHRONIZE tells a live process from an exited one.
+    let p = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
     // A process object outlives its process while anyone holds a handle.
     // Signalled means exited. (GetProcessTimes' exit time is undefined while
     // the process runs, so it cannot answer this.)
@@ -74,7 +73,9 @@ pub fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
 
 /// Full image path of a process (for `--private NAME`).
 pub fn image_path(pid: u32) -> Option<String> {
-    let p = open(pid)?;
+    // Query access alone: a process that refuses SYNCHRONIZE (an elevated
+    // password manager) must still be recognised and blacked out (audit F-15).
+    let p = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: buf holds len u16s; len is updated to the written length.
