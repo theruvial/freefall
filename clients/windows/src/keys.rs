@@ -21,6 +21,12 @@ pub const KEYEVENTF_UNICODE: u32 = 0x0004;
 pub const VK_TAB: u16 = 0x09;
 pub const VK_RETURN: u16 = 0x0D;
 pub const MOUSEEVENTF_MOVE: u32 = 0x0001;
+pub const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+pub const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+pub const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+pub const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+pub const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+pub const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
 pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
@@ -348,10 +354,34 @@ pub type VirtualScreen = [i32; 4];
 
 fn buttons(b: Button) -> (u32, u32) {
     match b {
-        Button::Left => (0x0002, 0x0004),
-        Button::Right => (0x0008, 0x0010),
-        Button::Middle => (0x0020, 0x0040),
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
     }
+}
+
+/// The button flags of a mouse record when Windows has the mouse buttons
+/// swapped (GetSystemMetrics(SM_SWAPBUTTON)): SendInput's LEFTDOWN presses
+/// the physical left button even when the user made the right button the
+/// primary one, so the left and right pairs trade places and "left" stays
+/// the user's primary button, for click, double, drag, hold and release
+/// alike. Middle, move and wheel flags are unchanged.
+pub fn swapped_button_flags(flags: u32) -> u32 {
+    let pairs = MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP;
+    let mut out = flags & !pairs;
+    if flags & MOUSEEVENTF_LEFTDOWN != 0 {
+        out |= MOUSEEVENTF_RIGHTDOWN;
+    }
+    if flags & MOUSEEVENTF_LEFTUP != 0 {
+        out |= MOUSEEVENTF_RIGHTUP;
+    }
+    if flags & MOUSEEVENTF_RIGHTDOWN != 0 {
+        out |= MOUSEEVENTF_LEFTDOWN;
+    }
+    if flags & MOUSEEVENTF_RIGHTUP != 0 {
+        out |= MOUSEEVENTF_LEFTUP;
+    }
+    out
 }
 
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
@@ -689,6 +719,28 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swapped_buttons_trade_the_left_and_right_flag_pairs() {
+        // SM_SWAPBUTTON: "left" is the user's primary button, so a left
+        // press goes out with the right flags and the other way round.
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_LEFTDOWN), MOUSEEVENTF_RIGHTDOWN);
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_LEFTUP), MOUSEEVENTF_RIGHTUP);
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_RIGHTDOWN), MOUSEEVENTF_LEFTDOWN);
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_RIGHTUP), MOUSEEVENTF_LEFTUP);
+        // Middle, move and wheel flags are not part of the pair.
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_MIDDLEDOWN), MOUSEEVENTF_MIDDLEDOWN);
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_MIDDLEUP), MOUSEEVENTF_MIDDLEUP);
+        assert_eq!(
+            swapped_button_flags(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE),
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+        );
+        assert_eq!(swapped_button_flags(MOUSEEVENTF_WHEEL), MOUSEEVENTF_WHEEL);
+        // Swapping twice is the identity.
+        for f in [0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0801] {
+            assert_eq!(swapped_button_flags(swapped_button_flags(f)), f);
+        }
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

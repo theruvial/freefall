@@ -20,7 +20,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -145,7 +146,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
     Ok("pid-events")
 }
 
-fn input(r: &Record) -> Option<INPUT> {
+fn input(r: &Record, swapped: bool) -> Option<INPUT> {
     Some(match *r {
         Record::Mouse { dx, dy, data, flags } => INPUT {
             r#type: INPUT_MOUSE,
@@ -154,7 +155,11 @@ fn input(r: &Record) -> Option<INPUT> {
                     dx,
                     dy,
                     mouseData: data as u32,
-                    dwFlags: MOUSE_EVENT_FLAGS(flags),
+                    dwFlags: MOUSE_EVENT_FLAGS(if swapped {
+                        keys::swapped_button_flags(flags)
+                    } else {
+                        flags
+                    }),
                     time: 0,
                     dwExtraInfo: EXTRA_INFO,
                 },
@@ -178,7 +183,11 @@ fn input(r: &Record) -> Option<INPUT> {
 
 /// One SendInput call; returns how many records Windows accepted.
 fn send(records: &[Record]) -> usize {
-    let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();
+    // The user's primary button: with the buttons swapped in Windows, a
+    // record's left and right flags trade places (keys::swapped_button_flags).
+    // SAFETY: a plain system metric.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let inputs: Vec<INPUT> = records.iter().filter_map(|r| input(r, swapped)).collect();
     if inputs.is_empty() {
         return records.len();
     }
