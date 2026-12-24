@@ -610,6 +610,14 @@ def load_config(
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
     cfg.named = frozenset(named)
+    if sys.platform == "win32" and "runs_dir" not in named:
+        # Run logs hold prompts and model output, and the POSIX modes that
+        # protect them do not set Windows ACLs: an unset runs_dir lives in
+        # the data folder under the user profile, not in the working
+        # directory, which other accounts may be able to read (audit A-9).
+        # An explicit value (config file, FREEFALL_RUNS_DIR, --runs-dir)
+        # is kept, and replay and doctor read this same default.
+        cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():
