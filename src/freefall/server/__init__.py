@@ -23,7 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from ..config import ConfigError
+from ..config import ConfigError, _is_loopback
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
@@ -292,7 +292,20 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
-    hub = Hub(cfg, owner_token=take_owner_token())
+    token = take_owner_token()
+    if token is None and not _is_loopback(host):
+        # A brain with no owner token serves any client that connects, so on
+        # a non-loopback address any computer that can reach it could open a
+        # session and spend the user's model keys (audit A-10). The Origin
+        # check stops browsers only. The app's own brain is safe: the app
+        # sets the token, and it serves on loopback anyway.
+        raise ConfigError(
+            f"refusing to serve on {host}: that is not a loopback address and no owner token is set "
+            "for this brain, so any computer that could reach it could open a session and spend your "
+            "model keys. Serve on 127.0.0.1, or set FREEFALL_OWNER_TOKEN so only the app that started "
+            "this brain can use it."
+        )
+    hub = Hub(cfg, owner_token=token)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
