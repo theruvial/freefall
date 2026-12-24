@@ -76,6 +76,14 @@ def pick_display(index: int = 0) -> DisplayGeometry:
     if not displays:
         raise RuntimeError("no active display: the screen is asleep or locked, wake it and retry")
     if index > 0:
-        return displays[min(index, len(displays)) - 1]
+        if index > len(displays):
+            # Never capture a different display than the one named: the frame
+            # goes to a model (audit B-11).
+            named = ", ".join(
+                f"{n} ({'main, ' if d.is_main else ''}{int(d.width_pt)}x{int(d.height_pt)})"
+                for n, d in enumerate(displays, 1)
+            )
+            raise ValueError(f"there is no display {index}: {len(displays)} connected: {named}")
+        return displays[index - 1]
     x, y = cursor_position()
     return display_at(x, y, displays) or displays[0]
