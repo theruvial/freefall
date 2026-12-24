@@ -456,6 +456,8 @@ def test_the_offline_score_reads_the_parsed_key_not_its_spelling(monkeypatch, li
         "for %i in (*) do del %i",
         "for /l %i in (1,1,3) do rd /s /q dir%i",
         "if exist a (echo y) else del b",
+        "do del C:\\x",
+        "else shutdown /s",
         "if exist x.tmp del x.tmp",
         "if not exist x.tmp del x.tmp",
         # The .NET delete calls.
@@ -488,6 +490,11 @@ def test_windows_deny_covers_the_f20_forms(text):
     [
         "if you delete the file, it is gone",
         "what should we do else is unclear",
+        # Ordinary sentences the F-20 do/else arms once refused (audit A2-4).
+        "Save your work, or else shutdown will lose it",
+        "Please do shutdown the laptop tonight",
+        "How do rm and del differ?",
+        "What else format C: means",
         "net user bob",
         "net user bob /active:yes",
         "schtasks /query /tn job",

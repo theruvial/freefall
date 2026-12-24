@@ -682,10 +682,27 @@ _WIN_FETCH_OR_ADMIN = (
     r"|schtasks(?:\.exe)?\b[^;&|\r\n]*?/create\b"
     r"|reg(?:\.exe)?\s++add\b[^;&|\r\n]*?currentversion\\run(?:once)?\b"
 )
+# The destructive commands after a do or an else, read only with a
+# command shape around them (audit A2-4): a FOR loop's do (the loop's
+# %variable, close after the for, gives it away), an if ... else (an
+# exist / errorlevel / defined test, or a == comparison), or an argument
+# after the command that looks like a path or a switch. Without one of
+# those, do and else are ordinary words in a sentence — "Please do
+# shutdown the laptop tonight", "Save your work, or else shutdown will
+# lose it", "How do rm and del differ?" — and the gate must not refuse
+# the text outright, without even asking. The heads stay anchored so a
+# text full of bare "if" or "for" words fails each arm at once (the
+# backtracking tests repeat exactly those).
+_WIN_DO_ELSE = (
+    rf"\bfor\b[^;&|\r\n]{{0,32}}?%\w[^;&|\r\n]{{0,256}}?\bdo\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})"
+    rf"|\bif\s++(?:not\s++)?(?:exist|errorlevel|defined)\b[^;&|\r\n]{{0,256}}?\belse\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})"
+    rf"|\bif\b[^;&|\r\n]{{0,64}}?==[^;&|\r\n]{{0,192}}?\belse\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})"
+    rf"|\b(?:do|else)\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})\s++(?:[^\s;&|]*[\\/]|-[^\s;&|]*)"
+)
 WINDOWS_DENY_EXTRA = re.compile(
     rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
     rf"""{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE}|{_WIN_FETCH_OR_ADMIN})
-        |\b(?:do|else)\s++{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})
+        |{_WIN_DO_ELSE}
         |\bif\s++(?:not\s++)?exist\b[^;&|\r\n]{{0,256}}?\s{_WIN_CMD_PATH}(?:{_WIN_DESTRUCTIVE})
         |\[(?:system\.)?io\.(?:file|directory)\]::delete\s*+\(
         |\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b
