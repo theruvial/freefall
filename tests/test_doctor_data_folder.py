@@ -107,3 +107,11 @@ def test_reporting_writes_nothing(tmp_path):
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
     assert stat.S_IMODE(tmp_path.stat().st_mode) == mode
+
+
+def test_a_windows_folder_is_not_called_private_without_a_check(tmp_path, monkeypatch):
+    # Audit F-34: the access rules are never read, so doctor must not vouch.
+    monkeypatch.setattr(datadir.sys, "platform", "win32")
+    text = joined(datadir.report(tmp_path))
+    assert "(private" not in text
+    assert "not checked" in text

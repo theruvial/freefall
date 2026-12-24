@@ -64,13 +64,15 @@ def _tree_size(path: Path) -> int:
 
 
 def _privacy(folder: Path) -> tuple[str, str]:
-    """("private" | "shared" | "missing", one line of why)."""
+    """("private" | "shared" | "missing" | "unchecked", one line of why)."""
     try:
         info = folder.stat()
     except OSError:
         return "missing", "not created yet"
     if sys.platform == "win32":
-        return "private", "your user profile's access rules apply"
+        # Access rules are not read, and a folder outside the profile can be
+        # open to other accounts (audit F-34).
+        return "unchecked", "whether it is private was not checked: Windows access rules are not read"
     if info.st_uid != os.getuid():
         return "shared", f"owned by user {info.st_uid}, not you"
     if info.st_mode & 0o077:
