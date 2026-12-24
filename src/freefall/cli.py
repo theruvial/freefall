@@ -1153,16 +1153,33 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
             f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run freefall doctor."
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
+    # Only the first request's own final transcript may upgrade the task: the
+    # next utterance closes that (audit F-09).
+    upgradable = False
 
     def on_intent(text: str) -> None:
-        out(f"voice intent: {text!r}")
-        brain.task_from_partial = True
+        nonlocal upgradable
+        upgradable = False
         if not first.done():
+            out(f"voice intent: {text!r}")
+            brain.task_from_partial = upgradable = True
             first.set_result(text)
 
     def on_final(text: str) -> None:
+        nonlocal upgradable
+        if not upgradable:
+            out('voice: a task is already running, so this was ignored (say "stop" to stop it)')
+            return
+        upgradable = False
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
+
+    def on_stop(text: str) -> bool:
+        if not first.done() or first.cancelled() or first.exception() is not None or first.result() is None:
+            return False  # no task yet: nothing to stop
+        out(f"voice stop: {text!r}")
+        brain.killswitch.trigger("spoken stop")
+        return True
 
     pipe = VoicePipeline(
         stt,
@@ -1170,6 +1187,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         partial_every_s=cfg.partial_every_s,
         on_intent=on_intent,
         on_final=on_final,
+        on_stop=on_stop,
         early=early_enabled(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()

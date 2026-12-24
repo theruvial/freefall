@@ -20,7 +20,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
-from .utterance import clean_transcript
+from .utterance import clean_transcript, is_stop
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -87,6 +87,9 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    # Offered each final stop word first. True: it stopped something. A stop
+    # does not wait for the "addressed to the agent" judgement.
+    on_stop: Callable[[str], bool] | None = None
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -228,6 +231,9 @@ class VoicePipeline:
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
+            return
+        if self.on_stop is not None and is_stop(text) and self.on_stop(text):
+            self.events.append(VoiceEvent("final", text, time.monotonic() - start, 1.0, stt_ms))
             return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
