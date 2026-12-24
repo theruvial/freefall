@@ -354,16 +354,30 @@ pub struct SessionCreated {
     pub job_hosts: Option<JobHosts>,
 }
 
+/// One `job_hosts` entry, as it arrives: the key is present with null
+/// (the job sends nothing off this computer) or with a string (the
+/// host[:port] actually in use). The derived Deserialize for
+/// Option<Option<String>> reads null as the outer None, which would
+/// lose "present but null" (A2-3); serde calls this helper only when
+/// the key is present, so it wraps what it finds, and a missing key
+/// keeps the field default, None.
+fn job_host<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// The hosts `session.created` reports for the brain's jobs (F-14): each
 /// is absent when the brain could not tell, null when the job sends
 /// nothing off this computer, or the host[:port] actually in use.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct JobHosts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "job_host", skip_serializing_if = "Option::is_none")]
     pub planner: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "job_host", skip_serializing_if = "Option::is_none")]
     pub safety_check: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "job_host", skip_serializing_if = "Option::is_none")]
     pub speech_to_text: Option<Option<String>>,
 }
 
@@ -550,5 +564,73 @@ mod tests {
             BrainEvent::parse(r#"{"type":"clock.report","data":{"cmd_id":"c"}}"#).unwrap(),
             BrainEvent::Other("clock.report".into())
         );
+    }
+
+    #[test]
+    fn job_hosts_null_means_local_not_missing() {
+        // The brain sends null for a job that sends nothing off this
+        // computer, and omits the key when it cannot tell. The derived
+        // Deserialize for Option<Option<String>> reads null as missing,
+        // so these start from JSON text, the way a real message arrives.
+        let hosts: JobHosts = serde_json::from_str(
+            r#"{"planner":null,"safety_check":"api.example.com:443"}"#,
+        )
+        .unwrap();
+        assert_eq!(hosts.planner, Some(None));
+        assert_eq!(
+            hosts.safety_check,
+            Some(Some("api.example.com:443".to_string()))
+        );
+        assert_eq!(hosts.speech_to_text, None);
+
+        let hosts: JobHosts = serde_json::from_str("{}").unwrap();
+        assert_eq!(hosts, JobHosts::default());
+
+        let hosts: JobHosts =
+            serde_json::from_str(r#"{"speech_to_text":"127.0.0.1:8080"}"#).unwrap();
+        assert_eq!(
+            hosts.speech_to_text,
+            Some(Some("127.0.0.1:8080".to_string()))
+        );
+        assert_eq!(hosts.planner, None);
+    }
+
+    #[test]
+    fn job_hosts_survive_a_session_created_envelope() {
+        let text = r#"{"type":"session.created","id":"e","session":"s","ts":1,
+            "data":{"session":"s","brain":"b",
+            "job_hosts":{"planner":null,"safety_check":null,"speech_to_text":"h:9"}}}"#;
+        match BrainEvent::parse(text).unwrap() {
+            BrainEvent::SessionCreated(sc) => {
+                let hosts = sc.job_hosts.expect("job_hosts reported");
+                assert_eq!(hosts.planner, Some(None));
+                assert_eq!(hosts.safety_check, Some(None));
+                assert_eq!(hosts.speech_to_text, Some(Some("h:9".to_string())));
+            }
+            other => panic!("{other:?}"),
+        }
+        // An older brain sends no job_hosts at all.
+        let text = r#"{"type":"session.created","id":"e","session":"s","ts":1,
+            "data":{"session":"s","brain":"b"}}"#;
+        match BrainEvent::parse(text).unwrap() {
+            BrainEvent::SessionCreated(sc) => assert_eq!(sc.job_hosts, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn job_hosts_serialize_back_to_the_same_json() {
+        let hosts = JobHosts {
+            planner: Some(None),
+            safety_check: Some(Some("api.example.com:443".to_string())),
+            speech_to_text: None,
+        };
+        let text = serde_json::to_string(&hosts).unwrap();
+        assert_eq!(
+            text,
+            r#"{"planner":null,"safety_check":"api.example.com:443"}"#
+        );
+        let back: JobHosts = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, hosts);
     }
 }
